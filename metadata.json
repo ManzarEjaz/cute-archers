@@ -1,0 +1,6 @@
+{
+  "name": "Puffbow Meadow",
+  "description": "A lightweight, cozy 2-player browser archery game with real wind physics, cute critter archers, zero blood, and instant shareable room links.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
