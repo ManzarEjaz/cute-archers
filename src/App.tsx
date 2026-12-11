@@ -23,7 +23,7 @@ function updateRoomUrlParam(code: string | null) {
 }
 
 export default function App() {
-  const initialUrlRoom = readRoomFromUrl();
+  const initialUrlRoom = useRef(readRoomFromUrl()).current;
 
   const [screen, setScreen] = useState<'title' | 'game'>('title');
   const [mode, setMode] = useState<GameMode>('online');
@@ -169,10 +169,10 @@ export default function App() {
     };
   }, []);
 
-  // Auto-join if user opened a shared `?room=CODE` invite link
+  // Auto-join ONLY if the page initially loaded with a `?room=CODE` invite link
   const autoJoinedRef = useRef(false);
   useEffect(() => {
-    if (initialUrlRoom && !autoJoinedRef.current) {
+    if (initialUrlRoom && !autoJoinedRef.current && latestStateRef.current.onlineRole === 'none') {
       autoJoinedRef.current = true;
       setMode('online');
       setOnlineRole('guest');
@@ -186,18 +186,20 @@ export default function App() {
   }, [ensureTransport, initialUrlRoom]);
 
   const handleCreateRoom = () => {
+    autoJoinedRef.current = true;
     const code = generateRoomCode();
     setRoomCode(code);
     setOnlineRole('host');
     setPeerConnected(false);
     latestStateRef.current.onlineRole = 'host';
     latestStateRef.current.roomCode = code;
-    updateRoomUrlParam(code);
+    updateRoomUrlParam(null);
     const transport = ensureTransport();
     transport.host(code);
   };
 
   const handleJoinRoom = (code: string) => {
+    autoJoinedRef.current = true;
     const clean = normalizeRoomCode(code);
     if (!clean) return;
     setRoomCode(clean);
