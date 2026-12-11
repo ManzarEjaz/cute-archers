@@ -6,6 +6,8 @@ import {
   Copy,
   Heart,
   LogOut,
+  Maximize2,
+  Minimize2,
   RotateCcw,
   Volume2,
   VolumeX,
@@ -134,6 +136,24 @@ export function GameView({
   const [muted, setMuted] = useState(cozyAudio.isMuted());
   const [copied, setCopied] = useState(false);
   const [rematchWaiting, setRematchWaiting] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const canFullscreen =
+    typeof document !== 'undefined' && typeof document.documentElement.requestFullscreen === 'function';
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const handleToggleFullscreen = () => {
+    if (!canFullscreen) return;
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    } else {
+      document.documentElement.requestFullscreen().catch(() => {});
+    }
+  };
 
   // Mutable simulation ref for 60fps canvas loop without React re-renders
   const simRef = useRef<{
@@ -142,6 +162,7 @@ export function GameView({
     wind: number;
     pendingNextWind: number | null;
     pendingBalloon: { x: number; y: number; kind: 'heart' | 'star' } | null;
+    startingTurn: PlayerSlot;
     activeTurn: PlayerSlot;
     round: number;
     archers: [ArcherState, ArcherState];
@@ -175,13 +196,16 @@ export function GameView({
   // Initialize simulation state once on mount
   if (!simRef.current) {
     const terrain = generateTerrain(config.terrainSeed);
+    const firstTurn = config.startingTurn;
+    const firstName = firstTurn === 1 ? config.p1Name : config.p2Name;
     simRef.current = {
       time: 0,
       terrain,
       wind: config.initialWind,
       pendingNextWind: null,
       pendingBalloon: null,
-      activeTurn: 1,
+      startingTurn: firstTurn,
+      activeTurn: firstTurn,
       round: 1,
       archers: createArchersForTerrain(config, terrain),
       arrow: null,
@@ -197,15 +221,26 @@ export function GameView({
         kind: 'heart',
       },
       particles: [],
-      banners: [],
+      banners: [
+        {
+          id: 1,
+          x: WORLD_WIDTH * 0.5,
+          y: 165,
+          text: `${firstName} goes first!`,
+          subtext: 'Random first turn',
+          color: firstTurn === 1 ? '#E86A82' : '#4A9E6F',
+          life: 2.1,
+          maxLife: 2.1,
+        },
+      ],
       petals: createInitialPetals(),
       winner: null,
       p1Hits: 0,
       p2Hits: 0,
-      nextBannerId: 1,
+      nextBannerId: 2,
       processedShotIds: new Set<string>(),
       turnDelayTimer: 0,
-      botThinkTimer: 0,
+      botThinkTimer: config.mode === 'bot' && firstTurn === 2 ? 1.0 : 0,
       dragState: {
         active: false,
         pointerId: -1,
@@ -224,7 +259,7 @@ export function GameView({
     p1Hearts: MAX_HEARTS,
     p2Hearts: MAX_HEARTS,
     wind: config.initialWind,
-    activeTurn: 1,
+    activeTurn: config.startingTurn,
     round: 1,
     winner: null,
     isArrowFlying: false,
@@ -351,15 +386,17 @@ export function GameView({
   }, []);
 
   const resetMatch = useCallback(
-    (newSeed: number, newWind: number) => {
+    (newSeed: number, newWind: number, newStartingTurn: PlayerSlot) => {
       const s = simRef.current;
       if (!s) return;
       const terrain = generateTerrain(newSeed);
+      const firstName = newStartingTurn === 1 ? config.p1Name : config.p2Name;
       s.terrain = terrain;
       s.wind = newWind;
       s.pendingNextWind = null;
       s.pendingBalloon = null;
-      s.activeTurn = 1;
+      s.startingTurn = newStartingTurn;
+      s.activeTurn = newStartingTurn;
       s.round = 1;
       s.archers = createArchersForTerrain(config, terrain);
       s.arrow = null;
@@ -375,12 +412,23 @@ export function GameView({
         kind: 'heart',
       };
       s.particles = [];
-      s.banners = [];
+      s.banners = [
+        {
+          id: s.nextBannerId++,
+          x: WORLD_WIDTH * 0.5,
+          y: 165,
+          text: `${firstName} goes first!`,
+          subtext: 'Random first turn',
+          color: newStartingTurn === 1 ? '#E86A82' : '#4A9E6F',
+          life: 2.1,
+          maxLife: 2.1,
+        },
+      ];
       s.winner = null;
       s.p1Hits = 0;
       s.p2Hits = 0;
       s.turnDelayTimer = 0;
-      s.botThinkTimer = 0;
+      s.botThinkTimer = config.mode === 'bot' && newStartingTurn === 2 ? 1.0 : 0;
       s.processedShotIds.clear();
       setRematchWaiting(false);
       syncHud();
@@ -461,14 +509,20 @@ export function GameView({
       cozyAudio.playEmotePop();
     } else if (incomingMessage.type === 'rematch_request') {
       if (config.localSlot === 1) {
-        // Host immediately starts a fresh synced rematch
+        // Host immediately starts a fresh synced rematch with a fresh random starting turn
         const nextSeed = Math.floor(Math.random() * 1_000_000);
         const nextWind = rollNextWind();
-        onSendNetMessage({ type: 'rematch_start', terrainSeed: nextSeed, initialWind: nextWind });
-        resetMatch(nextSeed, nextWind);
+        const nextStartingTurn: PlayerSlot = Math.random() < 0.5 ? 1 : 2;
+        onSendNetMessage({
+          type: 'rematch_start',
+          terrainSeed: nextSeed,
+          initialWind: nextWind,
+          startingTurn: nextStartingTurn,
+        });
+        resetMatch(nextSeed, nextWind, nextStartingTurn);
       }
     } else if (incomingMessage.type === 'rematch_start') {
-      resetMatch(incomingMessage.terrainSeed, incomingMessage.initialWind);
+      resetMatch(incomingMessage.terrainSeed, incomingMessage.initialWind, incomingMessage.startingTurn ?? 1);
     }
   }, [incomingMessage, config.localSlot, executeShot, onSendNetMessage, resetMatch]);
 
@@ -482,7 +536,7 @@ export function GameView({
       const s = simRef.current;
       if (!s || s.winner !== null) return;
       s.activeTurn = s.activeTurn === 1 ? 2 : 1;
-      if (s.activeTurn === 1) {
+      if (s.activeTurn === s.startingTurn) {
         s.round += 1;
       }
       s.wind = s.pendingNextWind ?? rollNextWind(s.wind);
@@ -620,10 +674,12 @@ export function GameView({
 
           cozyAudio.playBoopHit(hit.headshot);
           spawnCuteBurst(hit.x, hit.y, hit.headshot ? 'crit' : 'hit');
+          const hitLabel =
+            hit.zone === 'head' ? 'Headshot Boop!' : hit.zone === 'feet' ? 'Feet Boop!' : 'Body Boop!';
           pushBanner(
             targetArcher.x,
             targetArcher.y - 96,
-            hit.headshot ? 'Critical Boop!' : 'Boop!',
+            hitLabel,
             hit.headshot ? '#E86A82' : '#4A9E6F',
             hit.headshot ? '-2 Hearts' : '-1 Heart'
           );
@@ -982,19 +1038,25 @@ export function GameView({
   };
 
   const handlePlayAgain = () => {
+    const nextStartingTurn: PlayerSlot = Math.random() < 0.5 ? 1 : 2;
     if (config.mode === 'online') {
       if (config.localSlot === 1) {
         const nextSeed = Math.floor(Math.random() * 1_000_000);
         const nextWind = rollNextWind();
-        onSendNetMessage({ type: 'rematch_start', terrainSeed: nextSeed, initialWind: nextWind });
-        resetMatch(nextSeed, nextWind);
+        onSendNetMessage({
+          type: 'rematch_start',
+          terrainSeed: nextSeed,
+          initialWind: nextWind,
+          startingTurn: nextStartingTurn,
+        });
+        resetMatch(nextSeed, nextWind, nextStartingTurn);
       } else {
         setRematchWaiting(true);
         onSendNetMessage({ type: 'rematch_request', slot: 2 });
       }
       return;
     }
-    resetMatch(Math.floor(Math.random() * 1_000_000), rollNextWind());
+    resetMatch(Math.floor(Math.random() * 1_000_000), rollNextWind(), nextStartingTurn);
   };
 
   const handleCopyInvite = async () => {
@@ -1016,32 +1078,32 @@ export function GameView({
     windAbs < 0.2 ? 'Calm 0.0' : `${windAbs.toFixed(1)} ${windAbs >= 5.5 ? 'Gust' : 'Breeze'}`;
 
   return (
-    <div className="h-screen w-full bg-[#EFF7F1] flex flex-col overflow-hidden select-none">
-      {/* Compact Unobtrusive Top HUD */}
-      <header className="w-full max-w-[1320px] mx-auto px-3 sm:px-5 py-2.5 flex items-center justify-between gap-3 shrink-0">
+    <div className="h-[100dvh] w-full bg-[#EFF7F1] flex flex-col overflow-hidden select-none">
+      {/* Compact Unobtrusive Top HUD (ultra-slim in phone landscape!) */}
+      <header className="w-full max-w-[1320px] mx-auto px-3 sm:px-5 py-2.5 phone-land:py-1 phone-land:px-2 flex items-center justify-between gap-3 phone-land:gap-1.5 shrink-0">
         {/* Player 1 Meter */}
         <div
-          className={`flex items-center gap-2.5 px-3 py-1.5 rounded-xl border transition-colors min-w-0 ${
+          className={`flex items-center gap-2.5 phone-land:gap-1.5 px-3 py-1.5 phone-land:px-2 phone-land:py-0.5 rounded-xl phone-land:rounded-lg border transition-colors min-w-0 ${
             hud.activeTurn === 1 && hud.winner === null
               ? 'bg-[#FFFDFA] border-[#E86A82] shadow-sm'
               : 'bg-[#FFFDFA]/75 border-[#E2DAD0]'
           }`}
         >
-          <CritterAvatar critter={config.p1Critter} size={36} className="shrink-0" />
-          <div className="min-w-0">
+          <CritterAvatar critter={config.p1Critter} size={36} className="shrink-0 phone-land:w-6 phone-land:h-6" />
+          <div className="min-w-0 phone-land:flex phone-land:items-center phone-land:gap-1.5">
             <div className="flex items-center gap-1.5">
-              <span className="text-sm font-bold text-[#3A2E2A] truncate max-w-[110px]">
+              <span className="text-sm phone-land:text-xs font-bold text-[#3A2E2A] truncate max-w-[110px] phone-land:max-w-[70px]">
                 {config.p1Name}
               </span>
               {config.mode === 'online' && config.localSlot === 1 && (
-                <span className="text-[11px] font-medium text-[#7A6A62]">(You)</span>
+                <span className="text-[11px] font-medium text-[#7A6A62] phone-land:hidden">(You)</span>
               )}
             </div>
-            <div className="flex items-center gap-1 mt-0.5" aria-label={`${hud.p1Hearts} of ${MAX_HEARTS} hearts`}>
+            <div className="flex items-center gap-1 phone-land:gap-0.5 mt-0.5 phone-land:mt-0" aria-label={`${hud.p1Hearts} of ${MAX_HEARTS} hearts`}>
               {Array.from({ length: MAX_HEARTS }).map((_, idx) => (
                 <Heart
                   key={idx}
-                  className={`w-3.5 h-3.5 transition-transform ${
+                  className={`w-3.5 h-3.5 phone-land:w-3 phone-land:h-3 transition-transform ${
                     idx < hud.p1Hearts ? 'fill-[#E86A82] text-[#E86A82]' : 'fill-none text-[#D6CBC0]'
                   }`}
                 />
@@ -1050,18 +1112,18 @@ export function GameView({
           </div>
         </div>
 
-        {/* Center Wind Meter & Round */}
-        <div className="flex flex-col items-center px-4 py-1.5 rounded-xl bg-[#FFFDFA] border border-[#E2DAD0] shrink-0">
-          <div className="flex items-center gap-2">
-            {hud.wind < -0.15 && <ArrowLeft className="w-4 h-4 text-[#4A9E6F]" />}
-            {Math.abs(hud.wind) <= 0.15 && <Wind className="w-4 h-4 text-[#8B7D74]" />}
-            <span className="font-mono text-sm font-semibold text-[#3A2E2A] tabular-nums whitespace-nowrap">
+        {/* Center Wind Meter & Turn (compact single-row in phone landscape) */}
+        <div className="flex flex-col phone-land:flex-row items-center phone-land:gap-2 px-4 py-1.5 phone-land:px-2.5 phone-land:py-0.5 rounded-xl phone-land:rounded-lg bg-[#FFFDFA] border border-[#E2DAD0] shrink-0">
+          <div className="flex items-center gap-2 phone-land:gap-1">
+            {hud.wind < -0.15 && <ArrowLeft className="w-4 h-4 phone-land:w-3.5 phone-land:h-3.5 text-[#4A9E6F]" />}
+            {Math.abs(hud.wind) <= 0.15 && <Wind className="w-4 h-4 phone-land:w-3.5 phone-land:h-3.5 text-[#8B7D74]" />}
+            <span className="font-mono text-sm phone-land:text-xs font-semibold text-[#3A2E2A] tabular-nums whitespace-nowrap">
               {windLabel}
             </span>
-            {hud.wind > 0.15 && <ArrowRight className="w-4 h-4 text-[#4A9E6F]" />}
+            {hud.wind > 0.15 && <ArrowRight className="w-4 h-4 phone-land:w-3.5 phone-land:h-3.5 text-[#4A9E6F]" />}
           </div>
-          {/* Mini wind strength bar */}
-          <div className="w-28 h-1.5 mt-1 rounded-full bg-[#EAE3DA] relative overflow-hidden">
+          {/* Mini wind strength bar (hidden in phone landscape to save height) */}
+          <div className="w-28 h-1.5 mt-1 rounded-full bg-[#EAE3DA] relative overflow-hidden phone-land:hidden">
             <div className="absolute left-1/2 top-0 bottom-0 w-px bg-[#BDB1A6]" />
             {hud.wind !== 0 && (
               <div
@@ -1075,70 +1137,91 @@ export function GameView({
               />
             )}
           </div>
+          {/* Turn label visible inline in phone landscape since bottom footer hides */}
+          <span className="hidden phone-land:inline text-[11px] font-semibold text-[#5E4F48] whitespace-nowrap border-l border-[#E2DAD0] pl-2">
+            {hud.winner !== null
+              ? 'Done'
+              : hud.isArrowFlying
+                ? 'Flying...'
+                : isMyTurn
+                  ? `${activePlayerName}'s Turn`
+                  : `${activePlayerName}...`}
+          </span>
         </div>
 
         {/* Player 2 Meter & Utility Buttons */}
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2.5 phone-land:gap-1 min-w-0">
           <div
-            className={`flex items-center gap-2.5 px-3 py-1.5 rounded-xl border transition-colors min-w-0 ${
+            className={`flex items-center gap-2.5 phone-land:gap-1.5 px-3 py-1.5 phone-land:px-2 phone-land:py-0.5 rounded-xl phone-land:rounded-lg border transition-colors min-w-0 ${
               hud.activeTurn === 2 && hud.winner === null
                 ? 'bg-[#FFFDFA] border-[#4A9E6F] shadow-sm'
                 : 'bg-[#FFFDFA]/75 border-[#E2DAD0]'
             }`}
           >
-            <div className="min-w-0 text-right">
+            <div className="min-w-0 text-right phone-land:flex phone-land:items-center phone-land:gap-1.5">
               <div className="flex items-center justify-end gap-1.5">
                 {config.mode === 'online' && config.localSlot === 2 && (
-                  <span className="text-[11px] font-medium text-[#7A6A62]">(You)</span>
+                  <span className="text-[11px] font-medium text-[#7A6A62] phone-land:hidden">(You)</span>
                 )}
-                <span className="text-sm font-bold text-[#3A2E2A] truncate max-w-[110px]">
+                <span className="text-sm phone-land:text-xs font-bold text-[#3A2E2A] truncate max-w-[110px] phone-land:max-w-[70px]">
                   {config.p2Name}
                 </span>
               </div>
-              <div className="flex items-center justify-end gap-1 mt-0.5" aria-label={`${hud.p2Hearts} of ${MAX_HEARTS} hearts`}>
+              <div className="flex items-center justify-end gap-1 phone-land:gap-0.5 mt-0.5 phone-land:mt-0" aria-label={`${hud.p2Hearts} of ${MAX_HEARTS} hearts`}>
                 {Array.from({ length: MAX_HEARTS }).map((_, idx) => (
                   <Heart
                     key={idx}
-                    className={`w-3.5 h-3.5 transition-transform ${
+                    className={`w-3.5 h-3.5 phone-land:w-3 phone-land:h-3 transition-transform ${
                       idx < hud.p2Hearts ? 'fill-[#E86A82] text-[#E86A82]' : 'fill-none text-[#D6CBC0]'
                     }`}
                   />
                 ))}
               </div>
             </div>
-            <CritterAvatar critter={config.p2Critter} size={36} className="-scale-x-100 shrink-0" />
+            <CritterAvatar critter={config.p2Critter} size={36} className="-scale-x-100 shrink-0 phone-land:w-6 phone-land:h-6" />
           </div>
+
+          {canFullscreen && (
+            <button
+              type="button"
+              onClick={handleToggleFullscreen}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+              className="p-2.5 phone-land:p-1.5 rounded-xl phone-land:rounded-lg bg-[#FFFDFA] border border-[#E2DAD0] text-[#5E4F48] hover:text-[#3A2E2A] transition-colors cursor-pointer shrink-0"
+            >
+              {isFullscreen ? <Minimize2 className="w-4 h-4 phone-land:w-3.5 phone-land:h-3.5" /> : <Maximize2 className="w-4 h-4 phone-land:w-3.5 phone-land:h-3.5" />}
+            </button>
+          )}
 
           <button
             type="button"
             onClick={handleToggleMute}
             aria-label={muted ? 'Unmute sound' : 'Mute sound'}
-            className="p-2.5 rounded-xl bg-[#FFFDFA] border border-[#E2DAD0] text-[#5E4F48] hover:text-[#3A2E2A] hover:border-[#CFC3B6] transition-colors cursor-pointer shrink-0"
+            className="p-2.5 phone-land:p-1.5 rounded-xl phone-land:rounded-lg bg-[#FFFDFA] border border-[#E2DAD0] text-[#5E4F48] hover:text-[#3A2E2A] hover:border-[#CFC3B6] transition-colors cursor-pointer shrink-0"
           >
-            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            {muted ? <VolumeX className="w-4 h-4 phone-land:w-3.5 phone-land:h-3.5" /> : <Volume2 className="w-4 h-4 phone-land:w-3.5 phone-land:h-3.5" />}
           </button>
 
           <button
             type="button"
             onClick={onLeaveMatch}
             aria-label="Leave match"
-            className="p-2.5 rounded-xl bg-[#FFFDFA] border border-[#E2DAD0] text-[#5E4F48] hover:text-[#C84B63] hover:border-[#E5B8C1] transition-colors cursor-pointer shrink-0"
+            className="p-2.5 phone-land:p-1.5 rounded-xl phone-land:rounded-lg bg-[#FFFDFA] border border-[#E2DAD0] text-[#5E4F48] hover:text-[#C84B63] hover:border-[#E5B8C1] transition-colors cursor-pointer shrink-0"
           >
-            <LogOut className="w-4 h-4" />
+            <LogOut className="w-4 h-4 phone-land:w-3.5 phone-land:h-3.5" />
           </button>
         </div>
       </header>
 
-      {/* Main Responsive Meadow Canvas Arena */}
-      <main className="flex-1 min-h-0 w-full max-w-[1320px] mx-auto px-3 sm:px-5 flex items-center justify-center relative">
-        <div className="relative w-full h-full max-h-[760px] flex items-center justify-center">
+      {/* Main Responsive Meadow Canvas Arena (fills full height in phone landscape!) */}
+      <main className="flex-1 min-h-0 w-full max-w-[1320px] phone-land:max-w-none mx-auto px-3 sm:px-5 phone-land:px-1.5 phone-land:pb-1 flex items-center justify-center relative">
+        <div className="relative w-full h-full max-h-[760px] phone-land:max-h-none flex items-center justify-center">
           <canvas
             ref={canvasRef}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            className={`max-w-full max-h-full aspect-[16/9] rounded-2xl border border-[#D4E3D8] shadow-[0_10px_34px_rgba(58,46,42,0.08)] touch-none ${
+            className={`max-w-full max-h-full phone-land:h-full phone-land:w-auto aspect-[16/9] rounded-2xl phone-land:rounded-xl border border-[#D4E3D8] shadow-[0_10px_34px_rgba(58,46,42,0.08)] touch-none ${
               isMyTurn ? 'cursor-crosshair' : 'cursor-default'
             }`}
           />
@@ -1146,7 +1229,7 @@ export function GameView({
           {/* Connection Interrupted Banner (Online Mode) */}
           {config.mode === 'online' && !peerConnected && (
             <div className="absolute inset-0 bg-[#3A2E2A]/35 backdrop-blur-[2px] rounded-2xl flex items-center justify-center p-4">
-              <div className="bg-[#FFFDFA] border border-[#E5DDD4] rounded-2xl p-6 max-w-sm w-full text-center space-y-4 shadow-xl">
+              <div className="bg-[#FFFDFA] border border-[#E5DDD4] rounded-2xl p-6 phone-land:p-4 max-w-sm w-full text-center space-y-4 phone-land:space-y-2.5 shadow-xl">
                 <h2
                   className="text-xl font-bold text-[#3A2E2A]"
                   style={{ fontFamily: 'var(--font-display)' }}
@@ -1169,17 +1252,18 @@ export function GameView({
 
           {/* Victory / Rematch Overlay */}
           {hud.winner !== null && (
-            <div className="absolute inset-0 bg-[#3A2E2A]/28 backdrop-blur-[2px] rounded-2xl flex items-center justify-center p-4">
-              <div className="bg-[#FFFDFA] border border-[#E5DDD4] rounded-2xl p-7 max-w-md w-full text-center space-y-5 shadow-xl">
+            <div className="absolute inset-0 bg-[#3A2E2A]/28 backdrop-blur-[2px] rounded-2xl flex items-center justify-center p-4 phone-land:p-2">
+              <div className="bg-[#FFFDFA] border border-[#E5DDD4] rounded-2xl p-7 phone-land:p-4 max-w-md w-full text-center space-y-5 phone-land:space-y-3 shadow-xl">
                 <div className="flex justify-center">
                   <CritterAvatar
                     critter={hud.winner === 1 ? config.p1Critter : config.p2Critter}
                     size={84}
+                    className="phone-land:w-14 phone-land:h-14"
                   />
                 </div>
                 <div className="space-y-1">
                   <h2
-                    className="text-3xl font-bold text-[#3A2E2A]"
+                    className="text-3xl phone-land:text-2xl font-bold text-[#3A2E2A]"
                     style={{ fontFamily: 'var(--font-display)' }}
                   >
                     {hud.winner === 1 ? config.p1Name : config.p2Name} Wins!
@@ -1194,7 +1278,7 @@ export function GameView({
                     type="button"
                     disabled={rematchWaiting}
                     onClick={handlePlayAgain}
-                    className="flex-1 py-3 px-4 rounded-xl bg-[#E86A82] hover:bg-[#D95972] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                    className="flex-1 py-3 phone-land:py-2 px-4 rounded-xl bg-[#E86A82] hover:bg-[#D95972] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <RotateCcw className="w-4 h-4" />
                     <span>{rematchWaiting ? 'Waiting for Host...' : 'Play Again'}</span>
@@ -1202,7 +1286,7 @@ export function GameView({
                   <button
                     type="button"
                     onClick={onLeaveMatch}
-                    className="py-3 px-4 rounded-xl border border-[#DDD3C7] bg-white hover:bg-[#F7F2EC] text-[#3A2E2A] font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap"
+                    className="py-3 phone-land:py-2 px-4 rounded-xl border border-[#DDD3C7] bg-white hover:bg-[#F7F2EC] text-[#3A2E2A] font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap"
                   >
                     Menu
                   </button>
@@ -1213,8 +1297,8 @@ export function GameView({
         </div>
       </main>
 
-      {/* Bottom Compact Instruction & Cute Emote Strip */}
-      <footer className="w-full max-w-[1320px] mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-sm shrink-0">
+      {/* Bottom Compact Instruction & Cute Emote Strip (hidden in phone landscape to maximize game size!) */}
+      <footer className="w-full max-w-[1320px] mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-sm shrink-0 phone-land:hidden">
         <div className="flex items-center gap-2 text-[#5E4F48] min-w-0">
           <span className="font-semibold text-[#3A2E2A] whitespace-nowrap">
             {hud.winner !== null

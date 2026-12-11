@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ChaseGameView } from './components/ChaseGameView';
 import { GameView } from './components/GameView';
 import { TitleScreen } from './components/TitleScreen';
+import { ChaseDurationMinutes, ChaseMatchConfig, ChaseRoundsCount, SelectedGame } from './game/chaseTypes';
 import { ConnectionStatus, generateRoomCode, normalizeRoomCode, RoomTransport } from './game/network';
 import { rollNextWind } from './game/physics';
-import { CritterId, GameMode, MatchConfig, NetMessage } from './game/types';
+import { CritterId, GameMode, MatchConfig, NetMessage, PlayerSlot } from './game/types';
 
 function readRoomFromUrl(): string {
   if (typeof window === 'undefined') return '';
@@ -26,6 +28,9 @@ export default function App() {
   const initialUrlRoom = useRef(readRoomFromUrl()).current;
 
   const [screen, setScreen] = useState<'title' | 'game'>('title');
+  const [selectedGame, setSelectedGame] = useState<SelectedGame>('archery');
+  const [chaseDuration, setChaseDuration] = useState<ChaseDurationMinutes>(3);
+  const [chaseRounds, setChaseRounds] = useState<ChaseRoundsCount>(3);
   const [mode, setMode] = useState<GameMode>('online');
 
   const [p1Name, setP1Name] = useState('Mochi');
@@ -42,6 +47,7 @@ export default function App() {
 
   // Active match config & incoming online message stream
   const [matchConfig, setMatchConfig] = useState<MatchConfig | null>(null);
+  const [chaseConfig, setChaseConfig] = useState<ChaseMatchConfig | null>(null);
   const [incomingMessage, setIncomingMessage] = useState<NetMessage | null>(null);
 
   const transportRef = useRef<RoomTransport | null>(null);
@@ -53,7 +59,11 @@ export default function App() {
     p1Critter,
     p2Critter,
     screen,
+    selectedGame,
+    chaseDuration,
+    chaseRounds,
     matchConfig,
+    chaseConfig,
   });
   latestStateRef.current = {
     onlineRole,
@@ -63,7 +73,11 @@ export default function App() {
     p1Critter,
     p2Critter,
     screen,
+    selectedGame,
+    chaseDuration,
+    chaseRounds,
     matchConfig,
+    chaseConfig,
   };
 
   const ensureTransport = useCallback(() => {
@@ -92,6 +106,9 @@ export default function App() {
                 p2Critter: st.p2Critter,
                 terrainSeed: st.matchConfig?.terrainSeed ?? Math.floor(Math.random() * 1_000_000),
                 initialWind: st.matchConfig?.initialWind ?? rollNextWind(),
+                selectedGame: st.selectedGame,
+                chaseDuration: st.chaseDuration,
+                chaseRounds: st.chaseRounds,
                 started: st.screen === 'game',
               });
             }
@@ -111,6 +128,9 @@ export default function App() {
               p2Critter: msg.critter,
               terrainSeed: st.matchConfig?.terrainSeed ?? Math.floor(Math.random() * 1_000_000),
               initialWind: st.matchConfig?.initialWind ?? rollNextWind(),
+              selectedGame: st.selectedGame,
+              chaseDuration: st.chaseDuration,
+              chaseRounds: st.chaseRounds,
               started: st.screen === 'game',
             });
             return;
@@ -119,6 +139,16 @@ export default function App() {
           if (msg.type === 'room_sync' && st.onlineRole === 'guest') {
             setP1Name(msg.p1Name);
             setP1Critter(msg.p1Critter);
+            setSelectedGame(msg.selectedGame);
+            setChaseDuration(msg.chaseDuration);
+            setChaseRounds(msg.chaseRounds);
+            return;
+          }
+
+          if (msg.type === 'lobby_config' && st.onlineRole === 'guest') {
+            setSelectedGame(msg.selectedGame);
+            setChaseDuration(msg.chaseDuration);
+            setChaseRounds(msg.chaseRounds);
             return;
           }
 
@@ -134,6 +164,8 @@ export default function App() {
           }
 
           if (msg.type === 'start_match') {
+            setSelectedGame('archery');
+            setChaseConfig(null);
             setP1Name(msg.p1Name);
             setP2Name(msg.p2Name);
             setP1Critter(msg.p1Critter);
@@ -148,12 +180,39 @@ export default function App() {
               p2Critter: msg.p2Critter,
               terrainSeed: msg.terrainSeed,
               initialWind: msg.initialWind,
+              startingTurn: msg.startingTurn ?? 1,
             });
             setScreen('game');
             return;
           }
 
-          // Forward in-game events to GameView
+          if (msg.type === 'start_chase') {
+            setSelectedGame('chase');
+            setMatchConfig(null);
+            setP1Name(msg.p1Name);
+            setP2Name(msg.p2Name);
+            setP1Critter(msg.p1Critter);
+            setP2Critter(msg.p2Critter);
+            setChaseDuration(msg.durationMinutes);
+            setChaseRounds(msg.totalRounds);
+            setChaseConfig({
+              mode: 'online',
+              roomCode: st.roomCode || readRoomFromUrl(),
+              localSlot: 2,
+              p1Name: msg.p1Name,
+              p2Name: msg.p2Name,
+              p1Critter: msg.p1Critter,
+              p2Critter: msg.p2Critter,
+              mazeSeed: msg.mazeSeed,
+              durationMinutes: msg.durationMinutes,
+              totalRounds: msg.totalRounds,
+              initialRunner: msg.initialRunner,
+            });
+            setScreen('game');
+            return;
+          }
+
+          // Forward in-game events to active game view
           setIncomingMessage({ ...msg });
         },
       });
@@ -185,6 +244,45 @@ export default function App() {
     }
   }, [ensureTransport, initialUrlRoom]);
 
+  const handleSelectGame = (game: SelectedGame) => {
+    if (mode === 'online' && onlineRole === 'guest') return;
+    setSelectedGame(game);
+    if (onlineRole === 'host' && peerConnected) {
+      transportRef.current?.send({
+        type: 'lobby_config',
+        selectedGame: game,
+        chaseDuration,
+        chaseRounds,
+      });
+    }
+  };
+
+  const handleChaseDurationChange = (minutes: ChaseDurationMinutes) => {
+    if (mode === 'online' && onlineRole === 'guest') return;
+    setChaseDuration(minutes);
+    if (onlineRole === 'host' && peerConnected) {
+      transportRef.current?.send({
+        type: 'lobby_config',
+        selectedGame,
+        chaseDuration: minutes,
+        chaseRounds,
+      });
+    }
+  };
+
+  const handleChaseRoundsChange = (rounds: ChaseRoundsCount) => {
+    if (mode === 'online' && onlineRole === 'guest') return;
+    setChaseRounds(rounds);
+    if (onlineRole === 'host' && peerConnected) {
+      transportRef.current?.send({
+        type: 'lobby_config',
+        selectedGame,
+        chaseDuration,
+        chaseRounds: rounds,
+      });
+    }
+  };
+
   const handleCreateRoom = () => {
     autoJoinedRef.current = true;
     const code = generateRoomCode();
@@ -193,6 +291,7 @@ export default function App() {
     setPeerConnected(false);
     latestStateRef.current.onlineRole = 'host';
     latestStateRef.current.roomCode = code;
+    // Keep Host URL clean so refreshing or re-rendering never turns Host into Guest
     updateRoomUrlParam(null);
     const transport = ensureTransport();
     transport.host(code);
@@ -253,21 +352,57 @@ export default function App() {
 
   const handleStartOnlineMatch = () => {
     if (onlineRole !== 'host' || !peerConnected) return;
-    const terrainSeed = Math.floor(Math.random() * 1_000_000);
-    const initialWind = rollNextWind();
     const safeP1 = p1Name.trim() || 'Player 1';
     const safeP2 = p2Name.trim() || 'Player 2';
+
+    if (selectedGame === 'chase') {
+      const mazeSeed = Math.floor(Math.random() * 1_000_000);
+      const initialRunner: PlayerSlot = Math.random() < 0.5 ? 1 : 2;
+      transportRef.current?.send({
+        type: 'start_chase',
+        mazeSeed,
+        durationMinutes: chaseDuration,
+        totalRounds: chaseRounds,
+        initialRunner,
+        p1Critter,
+        p2Critter,
+        p1Name: safeP1,
+        p2Name: safeP2,
+      });
+      setMatchConfig(null);
+      setChaseConfig({
+        mode: 'online',
+        roomCode,
+        localSlot: 1,
+        p1Name: safeP1,
+        p2Name: safeP2,
+        p1Critter,
+        p2Critter,
+        mazeSeed,
+        durationMinutes: chaseDuration,
+        totalRounds: chaseRounds,
+        initialRunner,
+      });
+      setScreen('game');
+      return;
+    }
+
+    const terrainSeed = Math.floor(Math.random() * 1_000_000);
+    const initialWind = rollNextWind();
+    const startingTurn: PlayerSlot = Math.random() < 0.5 ? 1 : 2;
 
     transportRef.current?.send({
       type: 'start_match',
       terrainSeed,
       initialWind,
+      startingTurn,
       p1Critter,
       p2Critter,
       p1Name: safeP1,
       p2Name: safeP2,
     });
 
+    setChaseConfig(null);
     setMatchConfig({
       mode: 'online',
       roomCode,
@@ -278,12 +413,34 @@ export default function App() {
       p2Critter,
       terrainSeed,
       initialWind,
+      startingTurn,
     });
     setScreen('game');
   };
 
   const handleStartOfflineMatch = (offlineMode: 'local' | 'bot') => {
     const botCritter: CritterId = p1Critter === 'boba' ? 'matcha' : 'boba';
+
+    if (selectedGame === 'chase') {
+      const initialRunner: PlayerSlot = Math.random() < 0.5 ? 1 : 2;
+      setMatchConfig(null);
+      setChaseConfig({
+        mode: offlineMode,
+        p1Name: p1Name.trim() || 'Player 1',
+        p2Name: offlineMode === 'bot' ? 'Garden Bot' : p2Name.trim() || 'Player 2',
+        p1Critter,
+        p2Critter: offlineMode === 'bot' ? botCritter : p2Critter,
+        mazeSeed: Math.floor(Math.random() * 1_000_000),
+        durationMinutes: chaseDuration,
+        totalRounds: chaseRounds,
+        initialRunner,
+      });
+      setScreen('game');
+      return;
+    }
+
+    const startingTurn: PlayerSlot = Math.random() < 0.5 ? 1 : 2;
+    setChaseConfig(null);
     setMatchConfig({
       mode: offlineMode,
       p1Name: p1Name.trim() || 'Player 1',
@@ -292,6 +449,7 @@ export default function App() {
       p2Critter: offlineMode === 'bot' ? botCritter : p2Critter,
       terrainSeed: Math.floor(Math.random() * 1_000_000),
       initialWind: rollNextWind(),
+      startingTurn,
     });
     setScreen('game');
   };
@@ -303,11 +461,25 @@ export default function App() {
   const handleLeaveMatch = () => {
     setScreen('title');
     setMatchConfig(null);
+    setChaseConfig(null);
     setIncomingMessage(null);
     if (mode === 'online') {
       handleLeaveRoom();
     }
   };
+
+  if (screen === 'game' && chaseConfig) {
+    return (
+      <ChaseGameView
+        config={chaseConfig}
+        peerConnected={chaseConfig.mode === 'online' ? peerConnected : true}
+        connectionNotice={connectionStatus === 'disconnected' || connectionStatus === 'error' ? statusDetail : null}
+        onSendNetMessage={handleSendNetMessage}
+        incomingMessage={incomingMessage}
+        onLeaveMatch={handleLeaveMatch}
+      />
+    );
+  }
 
   if (screen === 'game' && matchConfig) {
     return (
@@ -325,6 +497,12 @@ export default function App() {
   return (
     <TitleScreen
       initialRoomCode={initialUrlRoom}
+      selectedGame={selectedGame}
+      onSelectGame={handleSelectGame}
+      chaseDuration={chaseDuration}
+      onChaseDurationChange={handleChaseDurationChange}
+      chaseRounds={chaseRounds}
+      onChaseRoundsChange={handleChaseRoundsChange}
       mode={mode}
       onModeChange={setMode}
       p1Name={p1Name}
@@ -348,3 +526,4 @@ export default function App() {
     />
   );
 }
+

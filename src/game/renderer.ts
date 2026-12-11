@@ -486,8 +486,8 @@ function drawCritter(
     ctx.stroke();
   }
 
-  // Tiny stubby paws / feet
-  ctx.fillStyle = profile.bodyColor;
+  // Tiny stubby paws / feet (Bubu has cute dark panda paws!)
+  ctx.fillStyle = archer.critter === 'bubu' ? '#4A3128' : profile.bodyColor;
   ctx.strokeStyle = OUTLINE;
   ctx.lineWidth = 2.2;
   ctx.beginPath();
@@ -506,31 +506,68 @@ function drawCritter(
   ctx.fill();
   ctx.stroke();
 
-  // Cozy tummy patch
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
-  ctx.beginPath();
-  ctx.ellipse(3, -19, 10, 10.5, 0, 0, Math.PI * 2);
-  ctx.fill();
+  // Cozy tummy patch (skip for Dudu & Bubu to match their clean solid plush look)
+  if (archer.critter !== 'dudu' && archer.critter !== 'bubu') {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.beginPath();
+    ctx.ellipse(3, -19, 10, 10.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
-  // Fluttering cozy scarf tail (reacts to wind!)
-  const scarfFlutter = Math.sin(time * 6 + archer.slot) * 3 + wind * facing * 1.1;
-  ctx.fillStyle = profile.scarfColor;
-  ctx.strokeStyle = OUTLINE;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(-12, -33);
-  ctx.quadraticCurveTo(-24 + scarfFlutter * 0.4, -30, -28 + scarfFlutter, -20);
-  ctx.lineTo(-20 + scarfFlutter * 0.8, -17);
-  ctx.quadraticCurveTo(-17 + scarfFlutter * 0.3, -24, -8, -30);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
+  // Neckwear: Bubu's iconic dark bow-tie, Dudu's tiny cozy heart, or fluttering scarf for others
+  if (archer.critter === 'bubu') {
+    ctx.fillStyle = '#4A3128';
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 1.6;
+    // Left & right rounded bow-tie loops
+    ctx.beginPath();
+    ctx.ellipse(-2.5, -33.5, 5.2, 3.6, -0.25, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(9.5, -33.5, 5.2, 3.6, 0.25, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(3.5, -33.5, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (archer.critter === 'dudu') {
+    // Tiny fluttering red ribbon & heart charm
+    const scarfFlutter = Math.sin(time * 6 + archer.slot) * 2.2 + wind * facing * 0.8;
+    ctx.strokeStyle = '#E85A5A';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-10, -33);
+    ctx.quadraticCurveTo(-18 + scarfFlutter * 0.4, -30, -21 + scarfFlutter, -23);
+    ctx.stroke();
+    ctx.save();
+    ctx.translate(4, -36);
+    drawHeartShape(ctx, 0, 0, 4.4);
+    ctx.fillStyle = '#E85A5A';
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 1.4;
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  } else {
+    // Fluttering cozy scarf tail (reacts to wind!)
+    const scarfFlutter = Math.sin(time * 6 + archer.slot) * 3 + wind * facing * 1.1;
+    ctx.fillStyle = profile.scarfColor;
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-12, -33);
+    ctx.quadraticCurveTo(-24 + scarfFlutter * 0.4, -30, -28 + scarfFlutter, -20);
+    ctx.lineTo(-20 + scarfFlutter * 0.8, -17);
+    ctx.quadraticCurveTo(-17 + scarfFlutter * 0.3, -24, -8, -30);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
 
-  // Scarf collar band
-  ctx.beginPath();
-  ctx.roundRect(-16, -37, 32, 8.5, 4.5);
-  ctx.fill();
-  ctx.stroke();
+    // Scarf collar band
+    ctx.beginPath();
+    ctx.roundRect(-16, -37, 32, 8.5, 4.5);
+    ctx.fill();
+    ctx.stroke();
+  }
 
   // Ears behind head
   const earBob = Math.sin(time * 3.8 + archer.slot) * 0.08 + wind * facing * 0.015;
@@ -563,17 +600,27 @@ function drawCritter(
     ctx.ellipse(0, -10, 3.2, 9.5, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
-  } else if (archer.critter === 'boba') {
-    // Round Bear Ears
-    for (const ex of [-14, 14]) {
+  } else if (archer.critter === 'boba' || archer.critter === 'dudu') {
+    // Round Bear Ears (Dudu has dark cocoa inner ears & slightly wider placement)
+    const earOffset = archer.critter === 'dudu' ? 16 : 14;
+    const earRadius = archer.critter === 'dudu' ? 7.6 : 8;
+    for (const ex of [-earOffset, earOffset]) {
       ctx.fillStyle = profile.bodyColor;
       ctx.beginPath();
-      ctx.arc(ex, -64, 8, 0, Math.PI * 2);
+      ctx.arc(ex, -64, earRadius, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = profile.earInner;
       ctx.beginPath();
-      ctx.arc(ex, -64, 4.2, 0, Math.PI * 2);
+      ctx.arc(ex, -64, 4.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (archer.critter === 'bubu') {
+    // Bubu's iconic solid dark-brown round panda ears
+    for (const ex of [-16, 16]) {
+      ctx.fillStyle = '#4A3128';
+      ctx.beginPath();
+      ctx.arc(ex, -64, 7.6, 0, Math.PI * 2);
       ctx.fill();
     }
   } else if (archer.critter === 'yuzu') {
@@ -613,12 +660,13 @@ function drawCritter(
     }
   }
 
-  // Adorable oversized head
+  // Adorable oversized head (extra-chubby mochi oval for Dudu & Bubu)
+  const isMochiBear = archer.critter === 'dudu' || archer.critter === 'bubu';
   ctx.fillStyle = profile.bodyColor;
   ctx.strokeStyle = OUTLINE;
   ctx.lineWidth = 2.3;
   ctx.beginPath();
-  ctx.ellipse(0, -51, 21, 18.5, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, -51, isMochiBear ? 22.8 : 21, isMochiBear ? 19 : 18.5, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
 
@@ -648,12 +696,17 @@ function drawCritter(
     ctx.fill();
   }
 
-  // Rosy blush cheeks
+  // Blush cheeks (round warm apricot for Dudu, soft pink circles for Bubu)
   ctx.fillStyle = profile.cheekColor;
-  ctx.globalAlpha = 0.65;
+  ctx.globalAlpha = isMochiBear ? 0.85 : 0.65;
   ctx.beginPath();
-  ctx.ellipse(-7, -46, 4.5, 2.7, 0, 0, Math.PI * 2);
-  ctx.ellipse(13, -46, 4.5, 2.7, 0, 0, Math.PI * 2);
+  if (isMochiBear) {
+    ctx.ellipse(-8.5, -46.5, 5.2, 4.2, 0, 0, Math.PI * 2);
+    ctx.ellipse(15.5, -46.5, 5.2, 4.2, 0, 0, Math.PI * 2);
+  } else {
+    ctx.ellipse(-7, -46, 4.5, 2.7, 0, 0, Math.PI * 2);
+    ctx.ellipse(13, -46, 4.5, 2.7, 0, 0, Math.PI * 2);
+  }
   ctx.fill();
   ctx.globalAlpha = 1;
 

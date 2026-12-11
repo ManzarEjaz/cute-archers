@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@custom-variant phone-land (@media (orientation: landscape) and (max-height: 540px));
+
 @theme {
   --font-display: "Bricolage Grotesque", ui-rounded, system-ui, sans-serif;
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;

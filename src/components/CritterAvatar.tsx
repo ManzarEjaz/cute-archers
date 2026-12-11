@@ -8,6 +8,7 @@ interface CritterAvatarProps {
 
 export function CritterAvatar({ critter, size = 44, className = '' }: CritterAvatarProps) {
   const profile = getCritterById(critter);
+  const isMochiBear = critter === 'dudu' || critter === 'bubu';
 
   return (
     <svg
@@ -50,12 +51,33 @@ export function CritterAvatar({ critter, size = 44, className = '' }: CritterAva
         </>
       )}
 
-      {critter === 'boba' && (
+      {(critter === 'boba' || critter === 'dudu') && (
         <>
-          <circle cx="18" cy="20" r="7.5" fill={profile.bodyColor} stroke="#4A3832" strokeWidth="2.2" />
-          <circle cx="18" cy="20" r="3.8" fill={profile.earInner} />
-          <circle cx="46" cy="20" r="7.5" fill={profile.bodyColor} stroke="#4A3832" strokeWidth="2.2" />
-          <circle cx="46" cy="20" r="3.8" fill={profile.earInner} />
+          <circle
+            cx={critter === 'dudu' ? 16 : 18}
+            cy="20"
+            r="7.2"
+            fill={profile.bodyColor}
+            stroke="#4A3128"
+            strokeWidth="2.2"
+          />
+          <circle cx={critter === 'dudu' ? 16 : 18} cy="20" r="3.8" fill={profile.earInner} />
+          <circle
+            cx={critter === 'dudu' ? 48 : 46}
+            cy="20"
+            r="7.2"
+            fill={profile.bodyColor}
+            stroke="#4A3128"
+            strokeWidth="2.2"
+          />
+          <circle cx={critter === 'dudu' ? 48 : 46} cy="20" r="3.8" fill={profile.earInner} />
+        </>
+      )}
+
+      {critter === 'bubu' && (
+        <>
+          <circle cx="16" cy="20" r="7.2" fill="#4A3128" />
+          <circle cx="48" cy="20" r="7.2" fill="#4A3128" />
         </>
       )}
 
@@ -76,7 +98,15 @@ export function CritterAvatar({ critter, size = 44, className = '' }: CritterAva
       )}
 
       {/* Head */}
-      <ellipse cx="32" cy="36" rx="19" ry="16.5" fill={profile.bodyColor} stroke="#4A3832" strokeWidth="2.2" />
+      <ellipse
+        cx="32"
+        cy="36"
+        rx={isMochiBear ? 20.5 : 19}
+        ry={isMochiBear ? 17 : 16.5}
+        fill={profile.bodyColor}
+        stroke="#4A3128"
+        strokeWidth="2.2"
+      />
 
       {/* Daisy on Matcha's head */}
       {critter === 'matcha' && (
@@ -96,20 +126,54 @@ export function CritterAvatar({ critter, size = 44, className = '' }: CritterAva
       )}
 
       {/* Blush cheeks */}
-      <ellipse cx="20.5" cy="40" rx="4" ry="2.4" fill={profile.cheekColor} opacity="0.65" />
-      <ellipse cx="43.5" cy="40" rx="4" ry="2.4" fill={profile.cheekColor} opacity="0.65" />
+      {isMochiBear ? (
+        <>
+          <ellipse cx="19" cy="40.5" rx="4.6" ry="3.7" fill={profile.cheekColor} opacity="0.88" />
+          <ellipse cx="45" cy="40.5" rx="4.6" ry="3.7" fill={profile.cheekColor} opacity="0.88" />
+        </>
+      ) : (
+        <>
+          <ellipse cx="20.5" cy="40" rx="4" ry="2.4" fill={profile.cheekColor} opacity="0.65" />
+          <ellipse cx="43.5" cy="40" rx="4" ry="2.4" fill={profile.cheekColor} opacity="0.65" />
+        </>
+      )}
 
       {/* Eyes */}
-      <circle cx="25" cy="34.5" r="2.6" fill="#4A3832" />
-      <circle cx="25.9" cy="33.5" r="0.95" fill="#FFFFFF" />
-      <circle cx="39" cy="34.5" r="2.6" fill="#4A3832" />
-      <circle cx="39.9" cy="33.5" r="0.95" fill="#FFFFFF" />
+      <circle cx={isMochiBear ? 24.5 : 25} cy={isMochiBear ? 36 : 34.5} r="2.6" fill="#4A3128" />
+      {!isMochiBear && <circle cx="25.9" cy="33.5" r="0.95" fill="#FFFFFF" />}
+      <circle cx={isMochiBear ? 39.5 : 39} cy={isMochiBear ? 36 : 34.5} r="2.6" fill="#4A3128" />
+      {!isMochiBear && <circle cx="39.9" cy="33.5" r="0.95" fill="#FFFFFF" />}
 
       {/* Cute smile */}
-      <path d="M28.5 39.5 Q30.2 42 32 39.5 Q33.8 42 35.5 39.5" stroke="#4A3832" strokeWidth="2" strokeLinecap="round" fill="none" />
+      <path
+        d={
+          isMochiBear
+            ? 'M29.2 38.5 Q30.6 40.8 32 38.5 Q33.4 40.8 34.8 38.5'
+            : 'M28.5 39.5 Q30.2 42 32 39.5 Q33.8 42 35.5 39.5'
+        }
+        stroke="#4A3128"
+        strokeWidth="2"
+        strokeLinecap="round"
+        fill="none"
+      />
 
-      {/* Scarf accent at bottom */}
-      <rect x="20" y="49" width="24" height="6.5" rx="3.2" fill={profile.scarfColor} stroke="#4A3832" strokeWidth="1.8" />
+      {/* Neck accent: Bubu bow-tie, Dudu mini heart, or cozy scarf */}
+      {critter === 'bubu' ? (
+        <g transform="translate(32 53)">
+          <ellipse cx="-5.5" cy="0" rx="5.2" ry="3.4" transform="rotate(-14 -5.5 0)" fill="#4A3128" />
+          <ellipse cx="5.5" cy="0" rx="5.2" ry="3.4" transform="rotate(14 5.5 0)" fill="#4A3128" />
+          <circle cx="0" cy="0" r="2.6" fill="#4A3128" />
+        </g>
+      ) : critter === 'dudu' ? (
+        <path
+          d="M32 57.5 C32 57.5 26.2 53.6 26.2 50.6 C26.2 48.9 27.6 47.8 29.2 48.4 C30.4 48.8 31.3 49.7 32 50.5 C32.7 49.7 33.6 48.8 34.8 48.4 C36.4 47.8 37.8 48.9 37.8 50.6 C37.8 53.6 32 57.5 32 57.5Z"
+          fill="#E85A5A"
+          stroke="#4A3128"
+          strokeWidth="1.5"
+        />
+      ) : (
+        <rect x="20" y="49" width="24" height="6.5" rx="3.2" fill={profile.scarfColor} stroke="#4A3832" strokeWidth="1.8" />
+      )}
     </svg>
   );
 }

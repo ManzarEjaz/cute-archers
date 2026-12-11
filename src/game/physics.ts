@@ -175,11 +175,13 @@ export function computeAimPreviewPoints(
   return points;
 }
 
+export type HitZone = 'head' | 'body' | 'feet';
+
 export type HitResult =
   | { kind: 'none' }
   | { kind: 'ground'; x: number; y: number; nearMissTarget: 1 | 2 | null }
   | { kind: 'out' }
-  | { kind: 'archer'; target: 1 | 2; headshot: boolean; x: number; y: number };
+  | { kind: 'archer'; target: 1 | 2; headshot: boolean; zone: HitZone; x: number; y: number };
 
 export function checkArrowCollision(
   x: number,
@@ -198,22 +200,31 @@ export function checkArrowCollision(
   for (const archer of archers) {
     if (archer.slot === shooter && flightFrames < 22) continue;
 
-    // Head hitbox (crit boop!)
+    // 1. Head hitbox (Critical Boop! -2 hearts)
     const headX = archer.x;
-    const headY = archer.y - 50;
+    const headY = archer.y - 52;
     const dxH = x - headX;
     const dyH = y - headY;
-    if (dxH * dxH + dyH * dyH <= 21 * 21) {
-      return { kind: 'archer', target: archer.slot, headshot: true, x, y };
+    if (dxH * dxH + dyH * dyH <= 20 * 20) {
+      return { kind: 'archer', target: archer.slot, headshot: true, zone: 'head', x, y };
     }
 
-    // Body hitbox
+    // 2. Feet / paws hitbox (Toe Boop! -1 heart)
+    const feetX = archer.x;
+    const feetY = archer.y - 5;
+    const dxF = (x - feetX) / 21;
+    const dyF = (y - feetY) / 11;
+    if (y >= archer.y - 13 && dxF * dxF + dyF * dyF <= 1) {
+      return { kind: 'archer', target: archer.slot, headshot: false, zone: 'feet', x, y };
+    }
+
+    // 3. Body hitbox (Boop! -1 heart)
     const bodyX = archer.x;
-    const bodyY = archer.y - 24;
+    const bodyY = archer.y - 25;
     const dxB = x - bodyX;
     const dyB = y - bodyY;
-    if (dxB * dxB + dyB * dyB <= 24 * 24) {
-      return { kind: 'archer', target: archer.slot, headshot: false, x, y };
+    if (dxB * dxB + dyB * dyB <= 19 * 19) {
+      return { kind: 'archer', target: archer.slot, headshot: false, zone: 'body', x, y };
     }
   }
 
@@ -242,9 +253,72 @@ export function checkBalloonHit(x: number, y: number, balloon: FloatingBalloon):
   return dx * dx + dy * dy <= (balloon.radius + 7) * (balloon.radius + 7);
 }
 
+export type BotShotOutcome = 'miss' | 'feet' | 'body' | 'head';
+
 /**
- * Cute Practice Bot solver: tests real wind-affected trajectories and picks a
- * fun, slightly imperfect shot so solo play feels engaging and fair.
+ * Weighted outcome table (50 : 30 : 20 : 10, normalized over total weight 110).
+ */
+const BOT_OUTCOME_WEIGHTS: ReadonlyArray<{ outcome: BotShotOutcome; weight: number }> = [
+  { outcome: 'miss', weight: 50 },
+  { outcome: 'feet', weight: 30 },
+  { outcome: 'body', weight: 20 },
+  { outcome: 'head', weight: 10 },
+];
+
+function rollBotOutcome(): BotShotOutcome {
+  let total = 0;
+  for (const entry of BOT_OUTCOME_WEIGHTS) total += entry.weight;
+  let roll = Math.random() * total;
+  for (const entry of BOT_OUTCOME_WEIGHTS) {
+    roll -= entry.weight;
+    if (roll < 0) return entry.outcome;
+  }
+  return 'miss';
+}
+
+function simulateBotCandidate(
+  originX: number,
+  originY: number,
+  angle: number,
+  power: number,
+  wind: number,
+  archers: [ArcherState, ArcherState],
+  terrain: TerrainData,
+  focusX: number,
+  focusY: number
+): { hit: HitResult; closestDist: number } {
+  const speed = powerToSpeed(power);
+  let x = originX;
+  let y = originY;
+  let vx = Math.cos(angle) * speed;
+  let vy = Math.sin(angle) * speed;
+  let closestDist = Infinity;
+
+  for (let frame = 1; frame <= 320; frame++) {
+    vx += wind * WIND_ACCEL_SCALE * FIXED_DT;
+    vy += GRAVITY * FIXED_DT;
+    vx *= 0.9992;
+    vy *= 0.9992;
+    x += vx * FIXED_DT;
+    y += vy * FIXED_DT;
+
+    const d = Math.hypot(x - focusX, y - focusY);
+    if (d < closestDist) closestDist = d;
+
+    const hit = checkArrowCollision(x, y, 2, frame, archers, terrain);
+    if (hit.kind !== 'none') {
+      return { hit, closestDist };
+    }
+  }
+
+  return { hit: { kind: 'out' }, closestDist };
+}
+
+/**
+ * Weighted physics-verified Practice Bot solver:
+ * Rolls Miss (50) / Feet (30) / Body (20) / Headshot (10), then solves against
+ * live wind & terrain using the exact deterministic arrow physics so actual
+ * outcomes faithfully match the target probabilities.
  */
 export function computeBotShot(
   bot: ArcherState,
@@ -252,51 +326,95 @@ export function computeBotShot(
   wind: number,
   terrain: TerrainData
 ): { angle: number; power: number } {
+  const desired = rollBotOutcome();
   const origin = getBowOrigin(bot);
-  const targetX = target.x;
-  const targetY = target.y - 36;
+  const archers: [ArcherState, ArcherState] = [target, bot];
 
-  let bestDist = Infinity;
-  let bestAngle = Math.PI * 0.72;
-  let bestPower = 0.72;
+  const focusY =
+    desired === 'head'
+      ? target.y - 52
+      : desired === 'feet'
+        ? target.y - 5
+        : desired === 'body'
+          ? target.y - 25
+          : target.y - 20;
 
-  // Sweep angles facing left (108 deg .. 160 deg)
-  for (let deg = 108; deg <= 160; deg += 2) {
+  const matchesDesired = (hit: HitResult): boolean => {
+    if (desired === 'miss') {
+      if (hit.kind !== 'ground') return false;
+      const dist = Math.abs(hit.x - target.x);
+      return dist >= 36 && dist <= 135;
+    }
+    return hit.kind === 'archer' && hit.target === target.slot && hit.zone === desired;
+  };
+
+  const candidates: Array<{ angle: number; power: number }> = [];
+  let bestFallback = { angle: (-132 * Math.PI) / 180, power: 0.72, dist: Infinity };
+
+  // Coarse sweep: left-upward firing angles (-160 deg .. -102 deg)
+  for (let deg = -160; deg <= -102; deg += 1.5) {
     const angle = (deg * Math.PI) / 180;
-    for (let power = 0.35; power <= 0.98; power += 0.04) {
-      const speed = powerToSpeed(power);
-      let x = origin.x;
-      let y = origin.y;
-      let vx = Math.cos(angle) * speed;
-      let vy = Math.sin(angle) * speed;
+    for (let power = 0.28; power <= 0.99; power += 0.025) {
+      const { hit, closestDist } = simulateBotCandidate(
+        origin.x,
+        origin.y,
+        angle,
+        power,
+        wind,
+        archers,
+        terrain,
+        target.x,
+        focusY
+      );
 
-      for (let step = 0; step < 300; step++) {
-        vx += wind * WIND_ACCEL_SCALE * FIXED_DT;
-        vy += GRAVITY * FIXED_DT;
-        vx *= 0.9992;
-        vy *= 0.9992;
-        x += vx * FIXED_DT;
-        y += vy * FIXED_DT;
+      if (matchesDesired(hit)) {
+        candidates.push({ angle, power });
+      }
 
-        const d = Math.hypot(x - targetX, y - targetY);
-        if (d < bestDist) {
-          bestDist = d;
-          bestAngle = angle;
-          bestPower = power;
+      if (desired !== 'miss') {
+        if (closestDist < bestFallback.dist) {
+          bestFallback = { angle, power, dist: closestDist };
         }
-
-        if (x < -40 || x > WORLD_WIDTH + 40 || y > WORLD_HEIGHT + 40) break;
-        if (x >= 0 && x <= WORLD_WIDTH && y >= getTerrainHeight(terrain, x)) break;
+      } else if (hit.kind === 'ground') {
+        const missErr = Math.abs(Math.abs(hit.x - target.x) - 72);
+        if (missErr < bestFallback.dist) {
+          bestFallback = { angle, power, dist: missErr };
+        }
       }
     }
   }
 
-  // Add gentle cozy imperfection so matches stay exciting and winnable
-  const angleJitter = ((Math.random() - 0.5) * 6.5 * Math.PI) / 180;
-  const powerJitter = (Math.random() - 0.5) * 0.11;
+  // Fine local refinement around best seed if coarse sweep didn't hit the exact rolled zone
+  if (candidates.length === 0) {
+    const centerDeg = (bestFallback.angle * 180) / Math.PI;
+    for (let dDeg = -2.5; dDeg <= 2.5; dDeg += 0.25) {
+      const angle = ((centerDeg + dDeg) * Math.PI) / 180;
+      for (let dP = -0.05; dP <= 0.05; dP += 0.005) {
+        const power = Math.max(0.2, Math.min(1, bestFallback.power + dP));
+        const { hit, closestDist } = simulateBotCandidate(
+          origin.x,
+          origin.y,
+          angle,
+          power,
+          wind,
+          archers,
+          terrain,
+          target.x,
+          focusY
+        );
+        if (matchesDesired(hit)) {
+          candidates.push({ angle, power });
+        } else if (desired !== 'miss' && closestDist < bestFallback.dist) {
+          bestFallback = { angle, power, dist: closestDist };
+        }
+      }
+    }
+  }
 
-  return {
-    angle: bestAngle + angleJitter,
-    power: Math.max(0.28, Math.min(0.98, bestPower + powerJitter)),
-  };
+  if (candidates.length > 0) {
+    return candidates[Math.floor(Math.random() * candidates.length)];
+  }
+
+  return { angle: bestFallback.angle, power: bestFallback.power };
 }
+

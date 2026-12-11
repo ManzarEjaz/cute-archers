@@ -1,6 +1,14 @@
+import type {
+  ChaseDurationMinutes,
+  ChaseRoundsCount,
+  ChaseSnapshot,
+  Direction,
+  SelectedGame,
+} from './chaseTypes';
+
 export type GameMode = 'online' | 'local' | 'bot';
 export type PlayerSlot = 1 | 2;
-export type CritterId = 'mochi' | 'boba' | 'yuzu' | 'matcha';
+export type CritterId = 'mochi' | 'boba' | 'yuzu' | 'matcha' | 'dudu' | 'bubu';
 
 export interface CritterProfile {
   id: CritterId;
@@ -58,6 +66,28 @@ export const CRITTERS: CritterProfile[] = [
     scarfColor: '#E59A3C',
     accentColor: '#D48628',
     arrowFeather: '#F3B85A',
+  },
+  {
+    id: 'dudu',
+    name: 'Dudu',
+    species: 'Hubby Bear',
+    bodyColor: '#C59A74',
+    earInner: '#56392E',
+    cheekColor: '#F6C978',
+    scarfColor: '#E85A5A',
+    accentColor: '#C46850',
+    arrowFeather: '#ED6B6B',
+  },
+  {
+    id: 'bubu',
+    name: 'Bubu',
+    species: 'Wifey Bear',
+    bodyColor: '#FFFFFF',
+    earInner: '#4A3128',
+    cheekColor: '#F9B2C2',
+    scarfColor: '#4A3128',
+    accentColor: '#E86A82',
+    arrowFeather: '#F79CB2',
   },
 ];
 
@@ -186,6 +216,7 @@ export interface MatchConfig {
   p2Critter: CritterId;
   terrainSeed: number;
   initialWind: number;
+  startingTurn: PlayerSlot;
 }
 
 export type NetMessage =
@@ -198,15 +229,54 @@ export type NetMessage =
       p2Critter: CritterId;
       terrainSeed: number;
       initialWind: number;
+      selectedGame: SelectedGame;
+      chaseDuration: ChaseDurationMinutes;
+      chaseRounds: ChaseRoundsCount;
       started: boolean;
     }
+  | {
+      type: 'lobby_config';
+      selectedGame: SelectedGame;
+      chaseDuration: ChaseDurationMinutes;
+      chaseRounds: ChaseRoundsCount;
+    }
   | { type: 'critter_update'; slot: PlayerSlot; critter: CritterId; name: string }
-  | { type: 'start_match'; terrainSeed: number; initialWind: number; p1Critter: CritterId; p2Critter: CritterId; p1Name: string; p2Name: string }
+  | {
+      type: 'start_match';
+      terrainSeed: number;
+      initialWind: number;
+      startingTurn: PlayerSlot;
+      p1Critter: CritterId;
+      p2Critter: CritterId;
+      p1Name: string;
+      p2Name: string;
+    }
+  | {
+      type: 'start_chase';
+      mazeSeed: number;
+      durationMinutes: ChaseDurationMinutes;
+      totalRounds: ChaseRoundsCount;
+      initialRunner: PlayerSlot;
+      p1Critter: CritterId;
+      p2Critter: CritterId;
+      p1Name: string;
+      p2Name: string;
+    }
   | { type: 'aim_preview'; slot: PlayerSlot; angle: number; power: number; isAiming: boolean }
   | { type: 'fire_shot'; shot: ShotPayload }
+  | { type: 'chase_input'; slot: PlayerSlot; dir: Direction; usePowerUp?: boolean }
+  | { type: 'chase_state'; state: ChaseSnapshot }
+  | { type: 'chase_rematch_request'; slot: PlayerSlot }
+  | {
+      type: 'chase_rematch_start';
+      mazeSeed: number;
+      durationMinutes: ChaseDurationMinutes;
+      totalRounds: ChaseRoundsCount;
+      initialRunner: PlayerSlot;
+    }
   | { type: 'emote'; slot: PlayerSlot; text: string }
   | { type: 'rematch_request'; slot: PlayerSlot }
-  | { type: 'rematch_start'; terrainSeed: number; initialWind: number }
+  | { type: 'rematch_start'; terrainSeed: number; initialWind: number; startingTurn: PlayerSlot }
   | { type: 'ping' }
   | { type: 'pong' };
 
