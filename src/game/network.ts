@@ -1,4 +1,4 @@
-import Peer, { DataConnection } from 'peerjs';
+import { MqttWssClient } from './mqttWss';
 import type { NetMessage } from './types';
 
 export type ConnectionStatus = 'idle' | 'hosting' | 'connecting' | 'connected' | 'disconnected' | 'error';
@@ -18,6 +18,17 @@ const ROOM_WORDS = [
   'CLOUD',
 ];
 
+/**
+ * Multiple independent public WSS MQTT relays for zero-server Vercel deployment.
+ * Includes standard HTTPS port 443 (firewall-friendly) plus EMQX & HiveMQ backups.
+ * Messages are deduplicated by msgId so whichever relay delivers first wins.
+ */
+const RELAY_ENDPOINTS = [
+  'wss://mqtt.eclipseprojects.io:443/mqtt',
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://broker.hivemq.com:8884/mqtt',
+];
+
 export function generateRoomCode(): string {
   const word = ROOM_WORDS[Math.floor(Math.random() * ROOM_WORDS.length)];
   const num = Math.floor(10 + Math.random() * 89);
@@ -32,8 +43,13 @@ export function normalizeRoomCode(raw: string): string {
     .slice(0, 14);
 }
 
-function peerIdForRoom(code: string): string {
-  return `puffbow-meadow-v1-${code.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+interface WireEnvelope {
+  _pb: 2;
+  msgId: string;
+  senderId: string;
+  role: 'host' | 'guest';
+  kind: 'host_ready' | 'join_request' | 'join_accept' | 'heartbeat' | 'leave' | 'app';
+  payload?: NetMessage;
 }
 
 interface RoomTransportCallbacks {
@@ -41,21 +57,40 @@ interface RoomTransportCallbacks {
   onMessage: (msg: NetMessage) => void;
 }
 
+function makeShortId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  const ts = (Date.now() % 100000).toString(36);
+  return `${prefix}_${rand}${ts}`.slice(0, 21);
+}
+
 /**
- * Lightweight zero-server P2P transport for Vercel static hosting.
- * Uses PeerJS (WebRTC DataChannels) for cross-device / internet multiplayer,
- * plus an automatic BroadcastChannel bridge for instant same-browser two-tab play.
+ * Ultra-lightweight zero-server cross-device room transport for Vercel static hosting.
+ * Combines:
+ *  1) Multi-broker WSS MQTT relays (works across 4G/5G, home Wi-Fi, strict NATs, Port 443)
+ *  2) BroadcastChannel bridge (instant <1ms sync between two tabs on the same browser)
  */
 export class RoomTransport {
-  private peer: Peer | null = null;
-  private conn: DataConnection | null = null;
+  private relays: MqttWssClient[] = [];
   private bc: BroadcastChannel | null = null;
   private role: 'host' | 'guest' = 'host';
   private roomCode = '';
+  private clientId = '';
+  private peerClientId: string | null = null;
   private callbacks: RoomTransportCallbacks;
-  private connectedVia: 'none' | 'webrtc' | 'broadcast' = 'none';
   private destroyed = false;
+  private connected = false;
+  private readyRelayCount = 0;
+
+  private seenMsgIds: Set<string> = new Set();
+  private seenOrder: string[] = [];
+  private msgSeq = 0;
+
+  private loopTimer: number | null = null;
   private connectTimeout: number | null = null;
+  private lastPeerSeenAt = 0;
+
+  private visibilityHandler: (() => void) | null = null;
+  private unloadHandler: (() => void) | null = null;
 
   constructor(callbacks: RoomTransportCallbacks) {
     this.callbacks = callbacks;
@@ -66,47 +101,27 @@ export class RoomTransport {
     this.destroyed = false;
     this.role = 'host';
     this.roomCode = normalizeRoomCode(roomCode);
-    this.callbacks.onStatus('hosting', 'Waiting for a friend to join...');
+    this.clientId = makeShortId('pbh');
+    this.callbacks.onStatus('hosting', 'Opening meadow room...');
 
-    // 1) Same-browser tab bridge (instant local testing or 2-tab play)
+    this.attachBrowserLifecycle();
     this.setupBroadcastChannel();
+    this.setupRelays();
 
-    // 2) Cross-device WebRTC signaling via PeerJS
-    const hostPeerId = peerIdForRoom(this.roomCode);
-    try {
-      const peer = new Peer(hostPeerId, { debug: 0 });
-      this.peer = peer;
-
-      peer.on('open', () => {
-        if (this.destroyed) return;
-        if (this.connectedVia === 'none') {
-          this.callbacks.onStatus('hosting', 'Room is open! Share the link with Player 2.');
+    // Host announces availability every 2s while waiting, and heartbeats every 4s once connected
+    let tick = 0;
+    this.loopTimer = window.setInterval(() => {
+      if (this.destroyed) return;
+      tick += 1;
+      if (!this.connected) {
+        this.broadcastEnvelope('host_ready');
+      } else {
+        if (tick % 2 === 0) {
+          this.broadcastEnvelope('heartbeat');
         }
-      });
-
-      peer.on('connection', (incomingConn) => {
-        if (this.destroyed) return;
-        if (this.conn && this.conn.open) {
-          incomingConn.close();
-          return;
-        }
-        this.attachDataConnection(incomingConn);
-      });
-
-      peer.on('error', (err) => {
-        if (this.destroyed) return;
-        // If BroadcastChannel already connected, stay connected silently
-        if (this.connectedVia === 'broadcast') return;
-        if (err.type === 'unavailable-id') {
-          this.callbacks.onStatus('error', 'That room code is already in use. Try creating a fresh room.');
-        } else {
-          // Keep hosting via BroadcastChannel even if signaling server hiccups
-          this.callbacks.onStatus('hosting', 'Room open (local tab sync active; retrying cloud relay).');
-        }
-      });
-    } catch {
-      this.callbacks.onStatus('hosting', 'Room open on this browser.');
-    }
+        this.checkPeerLiveness();
+      }
+    }, 2000);
   }
 
   public join(roomCode: string): void {
@@ -114,149 +129,254 @@ export class RoomTransport {
     this.destroyed = false;
     this.role = 'guest';
     this.roomCode = normalizeRoomCode(roomCode);
-    this.callbacks.onStatus('connecting', `Joining room ${this.roomCode}...`);
+    this.clientId = makeShortId('pbg');
+    this.callbacks.onStatus('connecting', `Looking for room ${this.roomCode}...`);
 
-    // 1) Try same-browser BroadcastChannel first (instant <10ms if host is in another tab)
+    this.attachBrowserLifecycle();
     this.setupBroadcastChannel();
-    if (this.bc) {
-      this.bc.postMessage({ sender: 'guest', system: 'bc_join' });
-    }
+    this.setupRelays();
 
-    // 2) Also dial the host over PeerJS WebRTC DataChannel
-    const hostPeerId = peerIdForRoom(this.roomCode);
-    try {
-      const peer = new Peer({ debug: 0 });
-      this.peer = peer;
+    // Send immediate join request on BroadcastChannel (if same browser)
+    this.broadcastEnvelope('join_request');
 
-      this.connectTimeout = window.setTimeout(() => {
-        if (!this.destroyed && this.connectedVia === 'none') {
+    // Keep retrying join_request every 1.2s until host accepts (resilient if host switched apps)
+    let tick = 0;
+    this.loopTimer = window.setInterval(() => {
+      if (this.destroyed) return;
+      tick += 1;
+      if (!this.connected) {
+        this.broadcastEnvelope('join_request');
+      } else {
+        if (tick % 3 === 0) {
+          this.broadcastEnvelope('heartbeat');
+        }
+        this.checkPeerLiveness();
+      }
+    }, 1200);
+
+    // Generous 24s timeout before showing Retry prompt
+    this.connectTimeout = window.setTimeout(() => {
+      if (!this.destroyed && !this.connected) {
+        if (this.readyRelayCount === 0) {
           this.callbacks.onStatus(
             'error',
-            `Could not find room ${this.roomCode}. Make sure the host still has the room open.`
+            'Could not reach the online relay. Check your internet connection and tap Retry.'
           );
-        }
-      }, 12000);
-
-      peer.on('open', () => {
-        if (this.destroyed || this.connectedVia === 'broadcast') return;
-        const conn = peer.connect(hostPeerId, { reliable: true });
-        this.attachDataConnection(conn);
-      });
-
-      peer.on('error', (err) => {
-        if (this.destroyed || this.connectedVia === 'broadcast') return;
-        if (err.type === 'peer-unavailable') {
-          this.clearTimer();
+        } else {
           this.callbacks.onStatus(
             'error',
-            `Room ${this.roomCode} wasn't found. Ask the host for a fresh invite link.`
+            `Room ${this.roomCode} wasn't found yet. Make sure the host has the room screen open, then tap Retry.`
           );
         }
+      }
+    }, 24000);
+  }
+
+  private setupRelays(): void {
+    const topic = `puffbow-meadow/v2/rooms/${this.roomCode}`;
+    this.readyRelayCount = 0;
+
+    RELAY_ENDPOINTS.forEach((url, idx) => {
+      const relayClientId = `${this.clientId}_${idx}`;
+      const client = new MqttWssClient(url, topic, relayClientId, {
+        onReady: () => {
+          if (this.destroyed) return;
+          this.readyRelayCount += 1;
+          if (!this.connected) {
+            if (this.role === 'host') {
+              this.callbacks.onStatus('hosting', 'Room is live! Share the link with Player 2.');
+              this.broadcastEnvelope('host_ready');
+            } else {
+              this.callbacks.onStatus('connecting', `Connecting to room ${this.roomCode}...`);
+              this.broadcastEnvelope('join_request');
+            }
+          }
+        },
+        onMessage: (_topic, raw) => {
+          if (this.destroyed) return;
+          try {
+            const parsed = JSON.parse(raw) as WireEnvelope;
+            this.handleEnvelope(parsed);
+          } catch {
+            // ignore non-JSON traffic
+          }
+        },
+        onClose: () => {
+          if (this.destroyed) return;
+          this.readyRelayCount = Math.max(0, this.readyRelayCount - 1);
+        },
       });
-    } catch {
-      // Wait for BroadcastChannel or timeout
-    }
+      this.relays.push(client);
+      client.connect();
+    });
   }
 
   private setupBroadcastChannel(): void {
     if (typeof BroadcastChannel === 'undefined') return;
-    const channelName = `puffbow-bc-${this.roomCode}`;
-    const bc = new BroadcastChannel(channelName);
+    const bc = new BroadcastChannel(`puffbow-v2-bc-${this.roomCode}`);
     this.bc = bc;
-
     bc.onmessage = (ev) => {
       if (this.destroyed) return;
-      const packet = ev.data as { sender?: 'host' | 'guest'; system?: string; payload?: NetMessage } | null;
-      if (!packet || packet.sender === this.role) return;
-
-      if (packet.system === 'bc_join' && this.role === 'host') {
-        this.connectedVia = 'broadcast';
-        this.clearTimer();
-        bc.postMessage({ sender: 'host', system: 'bc_accept' });
-        this.callbacks.onStatus('connected', 'Friend connected!');
-        return;
-      }
-
-      if (packet.system === 'bc_accept' && this.role === 'guest') {
-        this.connectedVia = 'broadcast';
-        this.clearTimer();
-        this.callbacks.onStatus('connected', 'Connected to host!');
-        return;
-      }
-
-      if (packet.system === 'bc_leave') {
-        if (this.connectedVia === 'broadcast') {
-          this.connectedVia = 'none';
-          this.callbacks.onStatus('disconnected', 'The other player left the room.');
-        }
-        return;
-      }
-
-      if (packet.payload) {
-        if (this.connectedVia === 'none') {
-          this.connectedVia = 'broadcast';
-          this.clearTimer();
-          this.callbacks.onStatus('connected', 'Connected!');
-        }
-        this.callbacks.onMessage(packet.payload);
+      const envelope = ev.data as WireEnvelope | null;
+      if (envelope && envelope._pb === 2) {
+        this.handleEnvelope(envelope);
       }
     };
   }
 
-  private attachDataConnection(conn: DataConnection): void {
-    this.conn = conn;
+  private handleEnvelope(env: WireEnvelope): void {
+    if (!env || env._pb !== 2) return;
+    if (env.senderId === this.clientId) return; // Ignore own echo
+    if (env.role === this.role) return; // Ignore same-role chatter
 
-    conn.on('open', () => {
-      if (this.destroyed) return;
-      if (this.connectedVia === 'broadcast') {
-        conn.close();
+    // Deduplicate messages delivered across multiple relays + BroadcastChannel
+    if (this.seenMsgIds.has(env.msgId)) return;
+    this.seenMsgIds.add(env.msgId);
+    this.seenOrder.push(env.msgId);
+    if (this.seenOrder.length > 300) {
+      const oldest = this.seenOrder.shift();
+      if (oldest) this.seenMsgIds.delete(oldest);
+    }
+
+    // If we already locked onto a peer, ignore stray third-party senders unless reconnecting
+    if (this.connected && this.peerClientId && env.senderId !== this.peerClientId) {
+      return;
+    }
+
+    if (env.kind === 'leave') {
+      if (this.connected && env.senderId === this.peerClientId) {
+        this.connected = false;
+        this.peerClientId = null;
+        this.callbacks.onStatus('disconnected', 'The other player left the room.');
+      }
+      return;
+    }
+
+    if (this.role === 'host') {
+      if (env.kind === 'join_request') {
+        this.peerClientId = env.senderId;
+        this.lastPeerSeenAt = Date.now();
+        this.broadcastEnvelope('join_accept');
+        if (!this.connected) {
+          this.connected = true;
+          this.clearConnectTimeout();
+          this.callbacks.onStatus('connected', 'Friend connected!');
+        }
         return;
       }
-      this.connectedVia = 'webrtc';
-      this.clearTimer();
-      this.callbacks.onStatus('connected', 'Friend connected!');
-    });
-
-    conn.on('data', (raw) => {
-      if (this.destroyed) return;
-      if (raw && typeof raw === 'object' && 'type' in (raw as Record<string, unknown>)) {
-        this.callbacks.onMessage(raw as NetMessage);
+    } else {
+      // Guest
+      if (env.kind === 'host_ready' && !this.connected) {
+        this.broadcastEnvelope('join_request');
+        return;
       }
-    });
-
-    conn.on('close', () => {
-      if (this.destroyed) return;
-      if (this.connectedVia === 'webrtc') {
-        this.connectedVia = 'none';
-        this.callbacks.onStatus('disconnected', 'Your friend disconnected from the meadow.');
+      if (env.kind === 'join_accept') {
+        this.peerClientId = env.senderId;
+        this.lastPeerSeenAt = Date.now();
+        if (!this.connected) {
+          this.connected = true;
+          this.clearConnectTimeout();
+          this.callbacks.onStatus('connected', 'Connected to host!');
+        }
+        return;
       }
-    });
+    }
 
-    conn.on('error', () => {
-      if (this.destroyed) return;
-      if (this.connectedVia === 'webrtc') {
-        this.connectedVia = 'none';
-        this.callbacks.onStatus('disconnected', 'Connection was interrupted.');
+    if (env.kind === 'heartbeat') {
+      if (this.connected) {
+        this.lastPeerSeenAt = Date.now();
       }
-    });
+      return;
+    }
+
+    if (env.kind === 'app' && env.payload) {
+      this.lastPeerSeenAt = Date.now();
+      if (!this.connected) {
+        this.peerClientId = env.senderId;
+        this.connected = true;
+        this.clearConnectTimeout();
+        this.callbacks.onStatus('connected', 'Connected!');
+      }
+      this.callbacks.onMessage(env.payload);
+    }
+  }
+
+  private broadcastEnvelope(kind: WireEnvelope['kind'], payload?: NetMessage): void {
+    if (this.destroyed) return;
+    this.msgSeq += 1;
+    const envelope: WireEnvelope = {
+      _pb: 2,
+      msgId: `${this.clientId}-${this.msgSeq}`,
+      senderId: this.clientId,
+      role: this.role,
+      kind,
+      payload,
+    };
+
+    if (this.bc) {
+      try {
+        this.bc.postMessage(envelope);
+      } catch {
+        // ignore
+      }
+    }
+
+    const serialized = JSON.stringify(envelope);
+    for (const relay of this.relays) {
+      if (relay.isReady()) {
+        relay.publish(serialized);
+      }
+    }
+  }
+
+  private checkPeerLiveness(): void {
+    if (!this.connected || this.lastPeerSeenAt === 0) return;
+    // Allow 20 seconds of tolerance for mobile app-switching before marking disconnected
+    if (Date.now() - this.lastPeerSeenAt > 20000) {
+      this.connected = false;
+      this.peerClientId = null;
+      this.callbacks.onStatus('disconnected', 'Connection timed out. Your friend may have left.');
+    }
+  }
+
+  private attachBrowserLifecycle(): void {
+    this.visibilityHandler = () => {
+      if (this.destroyed) return;
+      if (document.visibilityState === 'visible') {
+        for (const relay of this.relays) {
+          relay.ensureConnected();
+        }
+        if (this.connected) {
+          this.broadcastEnvelope('heartbeat');
+        } else if (this.role === 'host') {
+          this.broadcastEnvelope('host_ready');
+        } else {
+          this.broadcastEnvelope('join_request');
+        }
+      }
+    };
+
+    this.unloadHandler = () => {
+      if (this.connected) {
+        this.broadcastEnvelope('leave');
+      }
+    };
+
+    document.addEventListener('visibilitychange', this.visibilityHandler);
+    window.addEventListener('online', this.visibilityHandler);
+    window.addEventListener('beforeunload', this.unloadHandler);
   }
 
   public send(msg: NetMessage): void {
     if (this.destroyed) return;
-    if (this.connectedVia === 'webrtc' && this.conn && this.conn.open) {
-      this.conn.send(msg);
-      return;
-    }
-    if (this.connectedVia === 'broadcast' && this.bc) {
-      this.bc.postMessage({ sender: this.role, payload: msg });
-    }
+    this.broadcastEnvelope('app', msg);
   }
 
   public isConnected(): boolean {
-    return this.connectedVia !== 'none';
+    return this.connected;
   }
 
-  private clearTimer(): void {
+  private clearConnectTimeout(): void {
     if (this.connectTimeout !== null) {
       window.clearTimeout(this.connectTimeout);
       this.connectTimeout = null;
@@ -264,35 +384,45 @@ export class RoomTransport {
   }
 
   public cleanup(): void {
+    if (!this.destroyed && this.connected) {
+      this.broadcastEnvelope('leave');
+    }
     this.destroyed = true;
-    this.clearTimer();
+    this.connected = false;
+    this.peerClientId = null;
+    this.readyRelayCount = 0;
+    this.lastPeerSeenAt = 0;
+    this.seenMsgIds.clear();
+    this.seenOrder = [];
+
+    this.clearConnectTimeout();
+    if (this.loopTimer !== null) {
+      window.clearInterval(this.loopTimer);
+      this.loopTimer = null;
+    }
+
+    if (this.visibilityHandler) {
+      document.removeEventListener('visibilitychange', this.visibilityHandler);
+      window.removeEventListener('online', this.visibilityHandler);
+      this.visibilityHandler = null;
+    }
+    if (this.unloadHandler) {
+      window.removeEventListener('beforeunload', this.unloadHandler);
+      this.unloadHandler = null;
+    }
+
+    for (const relay of this.relays) {
+      relay.close();
+    }
+    this.relays = [];
+
     if (this.bc) {
       try {
-        if (this.connectedVia === 'broadcast') {
-          this.bc.postMessage({ sender: this.role, system: 'bc_leave' });
-        }
         this.bc.close();
       } catch {
-        // ignore close errors
+        // ignore
       }
       this.bc = null;
     }
-    if (this.conn) {
-      try {
-        this.conn.close();
-      } catch {
-        // ignore
-      }
-      this.conn = null;
-    }
-    if (this.peer) {
-      try {
-        this.peer.destroy();
-      } catch {
-        // ignore
-      }
-      this.peer = null;
-    }
-    this.connectedVia = 'none';
   }
 }

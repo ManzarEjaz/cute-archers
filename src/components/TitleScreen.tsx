@@ -371,7 +371,7 @@ export function TitleScreen({
                   </div>
 
                   {/* Connection state feedback */}
-                  <div className="flex items-center justify-between text-sm">
+                  <div className="flex items-center justify-between gap-3 text-sm">
                     <span
                       className={`font-medium ${
                         connectionStatus === 'error' || connectionStatus === 'disconnected'
@@ -383,13 +383,25 @@ export function TitleScreen({
                     >
                       {statusDetail}
                     </span>
-                    <button
-                      type="button"
-                      onClick={onLeaveRoom}
-                      className="text-xs font-semibold text-[#7A6A62] hover:text-[#3A2E2A] underline underline-offset-2 cursor-pointer whitespace-nowrap ml-3"
-                    >
-                      Leave Room
-                    </button>
+                    <div className="flex items-center gap-3 shrink-0">
+                      {onlineRole === 'guest' &&
+                        (connectionStatus === 'error' || connectionStatus === 'disconnected') && (
+                          <button
+                            type="button"
+                            onClick={() => onJoinRoom(roomCode)}
+                            className="px-3 py-1 rounded-lg bg-[#4A9E6F] hover:bg-[#3E8A60] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            Retry
+                          </button>
+                        )}
+                      <button
+                        type="button"
+                        onClick={onLeaveRoom}
+                        className="text-xs font-semibold text-[#7A6A62] hover:text-[#3A2E2A] underline underline-offset-2 cursor-pointer whitespace-nowrap"
+                      >
+                        Leave Room
+                      </button>
+                    </div>
                   </div>
 
                   {/* Start button for host once friend joins */}
