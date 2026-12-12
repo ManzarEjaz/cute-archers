@@ -287,6 +287,7 @@ export type NetMessage =
   | { type: 'emote'; slot: PlayerSlot; text: string }
   | { type: 'rematch_request'; slot: PlayerSlot }
   | { type: 'rematch_start'; terrainSeed: number; initialWind: number; startingTurn: PlayerSlot }
+  | { type: 'return_to_lobby'; bySlot: PlayerSlot }
   | { type: 'ping' }
   | { type: 'pong' };
 

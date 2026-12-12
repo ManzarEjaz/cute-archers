@@ -212,6 +212,27 @@ export default function App() {
             return;
           }
 
+          if (msg.type === 'return_to_lobby') {
+            setScreen('title');
+            setMatchConfig(null);
+            setChaseConfig(null);
+            setIncomingMessage(null);
+            if (st.onlineRole === 'host') {
+              transportRef.current?.send({
+                type: 'lobby_config',
+                selectedGame: st.selectedGame,
+                chaseDuration: st.chaseDuration,
+                chaseRounds: st.chaseRounds,
+              });
+            }
+            setStatusDetail(
+              msg.bySlot === 1
+                ? 'Host returned to lobby — pick the next game!'
+                : `${st.p2Name || 'Player 2'} returned to lobby — switch game or start!`
+            );
+            return;
+          }
+
           // Forward in-game events to active game view
           setIncomingMessage({ ...msg });
         },
@@ -459,11 +480,21 @@ export default function App() {
   }, []);
 
   const handleLeaveMatch = () => {
+    const stayInConnectedRoom = mode === 'online' && onlineRole !== 'none' && peerConnected;
     setScreen('title');
     setMatchConfig(null);
     setChaseConfig(null);
     setIncomingMessage(null);
-    if (mode === 'online') {
+
+    if (stayInConnectedRoom) {
+      const mySlot: PlayerSlot = onlineRole === 'guest' ? 2 : 1;
+      transportRef.current?.send({ type: 'return_to_lobby', bySlot: mySlot });
+      setStatusDetail(
+        onlineRole === 'host'
+          ? 'Back in room! Switch game or start next match.'
+          : 'Back in room! Host can switch games now.'
+      );
+    } else if (mode === 'online') {
       handleLeaveRoom();
     }
   };
