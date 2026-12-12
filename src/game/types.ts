@@ -99,6 +99,7 @@ export const MAX_SHOT_SPEED = 780;
 export const MIN_SHOT_SPEED = 180;
 export const MAX_HEARTS = 5;
 export const FIXED_DT = 1 / 60;
+export const WALL_WIDTH = 34;
 
 export interface ArcherState {
   slot: PlayerSlot;
@@ -115,6 +116,9 @@ export interface ArcherState {
   isAiming: boolean;
   emoteText: string | null;
   emoteTimer: number;
+  moveFromX: number;
+  moveToX: number;
+  moveProgress: number;
 }
 
 export interface ArrowState {
@@ -138,6 +142,7 @@ export interface StuckArrow {
   angle: number;
   featherColor: string;
   wobble: number;
+  onWall?: boolean;
 }
 
 export interface FloatingBalloon {
@@ -193,6 +198,8 @@ export interface TerrainData {
   p1X: number;
   p2X: number;
   poleX: number;
+  wallX: number;
+  initialWallHeight: number;
   flowers: Array<{ x: number; y: number; color: string; size: number; kind: 'daisy' | 'clover' | 'mushroom' }>;
 }
 
@@ -203,6 +210,9 @@ export interface ShotPayload {
   power: number; // 0..1
   windAtShot: number;
   nextWind: number;
+  nextP1X?: number;
+  nextP2X?: number;
+  nextWallHeight?: number;
   spawnBalloon?: { x: number; y: number; kind: 'heart' | 'star' } | null;
 }
 

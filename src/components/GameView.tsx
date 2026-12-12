@@ -21,6 +21,8 @@ import {
   getBowOrigin,
   getTerrainHeight,
   powerToSpeed,
+  rollNextArcherPositions,
+  rollNextWallHeight,
   rollNextWind,
 } from '../game/physics';
 import { renderMeadowScene } from '../game/renderer';
@@ -104,6 +106,9 @@ function createArchersForTerrain(config: MatchConfig, terrain: TerrainData): [Ar
       isAiming: false,
       emoteText: null,
       emoteTimer: 0,
+      moveFromX: terrain.p1X,
+      moveToX: terrain.p1X,
+      moveProgress: 1,
     },
     {
       slot: 2,
@@ -120,6 +125,9 @@ function createArchersForTerrain(config: MatchConfig, terrain: TerrainData): [Ar
       isAiming: false,
       emoteText: null,
       emoteTimer: 0,
+      moveFromX: terrain.p2X,
+      moveToX: terrain.p2X,
+      moveProgress: 1,
     },
   ];
 }
@@ -159,8 +167,13 @@ export function GameView({
   const simRef = useRef<{
     time: number;
     terrain: TerrainData;
+    wallHeight: number;
+    targetWallHeight: number;
     wind: number;
     pendingNextWind: number | null;
+    pendingNextP1X: number | null;
+    pendingNextP2X: number | null;
+    pendingNextWallHeight: number | null;
     pendingBalloon: { x: number; y: number; kind: 'heart' | 'star' } | null;
     startingTurn: PlayerSlot;
     activeTurn: PlayerSlot;
@@ -201,8 +214,13 @@ export function GameView({
     simRef.current = {
       time: 0,
       terrain,
+      wallHeight: terrain.initialWallHeight,
+      targetWallHeight: terrain.initialWallHeight,
       wind: config.initialWind,
       pendingNextWind: null,
+      pendingNextP1X: null,
+      pendingNextP2X: null,
+      pendingNextWallHeight: null,
       pendingBalloon: null,
       startingTurn: firstTurn,
       activeTurn: firstTurn,
@@ -297,11 +315,14 @@ export function GameView({
   );
 
   const spawnCuteBurst = useCallback(
-    (x: number, y: number, kind: 'hit' | 'crit' | 'grass' | 'balloon' | 'victory') => {
+    (x: number, y: number, kind: 'hit' | 'crit' | 'grass' | 'wall' | 'balloon' | 'victory') => {
       const s = simRef.current;
       if (!s) return;
-      if (kind === 'grass') {
-        const colors = ['#78CA8D', '#A6E3B4', '#FFF9EE', '#E4C29F'];
+      if (kind === 'grass' || kind === 'wall') {
+        const colors =
+          kind === 'wall'
+            ? ['#F6EAD7', '#D5BC9B', '#78CA8D', '#FFF9EE']
+            : ['#78CA8D', '#A6E3B4', '#FFF9EE', '#E4C29F'];
         for (let i = 0; i < 10; i++) {
           const ang = -Math.PI * (0.15 + Math.random() * 0.7);
           const spd = 65 + Math.random() * 110;
@@ -392,8 +413,13 @@ export function GameView({
       const terrain = generateTerrain(newSeed);
       const firstName = newStartingTurn === 1 ? config.p1Name : config.p2Name;
       s.terrain = terrain;
+      s.wallHeight = terrain.initialWallHeight;
+      s.targetWallHeight = terrain.initialWallHeight;
       s.wind = newWind;
       s.pendingNextWind = null;
+      s.pendingNextP1X = null;
+      s.pendingNextP2X = null;
+      s.pendingNextWallHeight = null;
       s.pendingBalloon = null;
       s.startingTurn = newStartingTurn;
       s.activeTurn = newStartingTurn;
@@ -451,6 +477,9 @@ export function GameView({
 
       s.wind = payload.windAtShot;
       s.pendingNextWind = payload.nextWind;
+      s.pendingNextP1X = payload.nextP1X ?? null;
+      s.pendingNextP2X = payload.nextP2X ?? null;
+      s.pendingNextWallHeight = payload.nextWallHeight ?? null;
       s.pendingBalloon = payload.spawnBalloon ?? null;
 
       shooter.aimAngle = payload.angle;
@@ -536,9 +565,61 @@ export function GameView({
       const s = simRef.current;
       if (!s || s.winner !== null) return;
       s.activeTurn = s.activeTurn === 1 ? 2 : 1;
-      if (s.activeTurn === s.startingTurn) {
+      const isNewRound = s.activeTurn === s.startingTurn;
+      if (isNewRound) {
         s.round += 1;
       }
+
+      // Shift both archers' positions a little after every shot to keep aim fresh!
+      const fallbackPos = rollNextArcherPositions(
+        s.archers[0].moveToX,
+        s.archers[1].moveToX,
+        s.terrain.wallX
+      );
+      const nextP1X = s.pendingNextP1X ?? fallbackPos.nextP1X;
+      const nextP2X = s.pendingNextP2X ?? fallbackPos.nextP2X;
+      s.pendingNextP1X = null;
+      s.pendingNextP2X = null;
+
+      const targets: [number, number] = [nextP1X, nextP2X];
+      s.archers.forEach((archer, idx) => {
+        const destX = targets[idx];
+        spawnCuteBurst(archer.x, archer.y, 'grass');
+        archer.moveFromX = archer.x;
+        archer.moveToX = destX;
+        archer.moveProgress = 0;
+      });
+      cozyAudio.playHopStep();
+
+      // Change center wall height every round
+      if (isNewRound) {
+        const oldHeight = s.targetWallHeight;
+        const nextHeight =
+          s.pendingNextWallHeight ??
+          rollNextWallHeight(s.terrain, nextP1X, nextP2X, oldHeight);
+        s.pendingNextWallHeight = null;
+        s.targetWallHeight = nextHeight;
+
+        // Clear arrows embedded in the wall so none float if wall shrinks
+        for (const sa of s.stuckArrows) {
+          if (sa.onWall) {
+            spawnCuteBurst(sa.x, sa.y, 'wall');
+          }
+        }
+        s.stuckArrows = s.stuckArrows.filter((sa) => !sa.onWall);
+
+        const wallTopY = getTerrainHeight(s.terrain, s.terrain.wallX) - Math.max(oldHeight, nextHeight);
+        pushBanner(
+          s.terrain.wallX,
+          wallTopY - 26,
+          `Round ${s.round}!`,
+          '#D48628',
+          nextHeight > oldHeight ? 'Wall grew taller!' : 'Wall dropped lower!'
+        );
+      } else {
+        s.pendingNextWallHeight = null;
+      }
+
       s.wind = s.pendingNextWind ?? rollNextWind(s.wind);
       s.pendingNextWind = null;
 
@@ -567,6 +648,17 @@ export function GameView({
 
       s.time += dt;
 
+      // Smoothly animate center wall height transitions between rounds
+      if (s.wallHeight !== s.targetWallHeight) {
+        const diff = s.targetWallHeight - s.wallHeight;
+        const maxDelta = 380 * dt;
+        if (Math.abs(diff) <= maxDelta) {
+          s.wallHeight = s.targetWallHeight;
+        } else {
+          s.wallHeight += Math.sign(diff) * maxDelta;
+        }
+      }
+
       // Update drifting wind petals
       for (const p of s.petals) {
         const vx = (s.wind === 0 ? 10 : s.wind * 18) * p.speedMul;
@@ -587,8 +679,23 @@ export function GameView({
         s.balloon.y = s.balloon.baseY + Math.sin(s.time * 2.2) * 14;
       }
 
-      // Archer expression timers & bounce decay
+      // Archer expression timers, relocation hop, & bounce decay
       for (const a of s.archers) {
+        if (a.moveProgress < 1) {
+          a.moveProgress = Math.min(1, a.moveProgress + dt / 0.34);
+          const eased = 1 - Math.pow(1 - a.moveProgress, 2);
+          a.x = a.moveFromX + (a.moveToX - a.moveFromX) * eased;
+          a.y = getTerrainHeight(s.terrain, a.x);
+          a.bounceOffset = Math.sin(a.moveProgress * Math.PI) * 24;
+          if (a.moveProgress >= 1) {
+            a.x = a.moveToX;
+            a.y = getTerrainHeight(s.terrain, a.x);
+            a.bounceOffset = 0;
+          }
+        } else if (a.bounceOffset > 0) {
+          a.bounceOffset = Math.max(0, a.bounceOffset - dt * 42);
+        }
+
         if (a.expressionTimer > 0) {
           a.expressionTimer -= dt;
           if (a.expressionTimer <= 0 && !a.isAiming) {
@@ -598,9 +705,6 @@ export function GameView({
         if (a.emoteTimer > 0) {
           a.emoteTimer = Math.max(0, a.emoteTimer - dt);
           if (a.emoteTimer === 0) a.emoteText = null;
-        }
-        if (a.bounceOffset > 0) {
-          a.bounceOffset = Math.max(0, a.bounceOffset - dt * 42);
         }
       }
 
@@ -655,7 +759,15 @@ export function GameView({
           syncHud();
         }
 
-        const hit = checkArrowCollision(a.x, a.y, a.shooter, s.flightFrames, s.archers, s.terrain);
+        const hit = checkArrowCollision(
+          a.x,
+          a.y,
+          a.shooter,
+          s.flightFrames,
+          s.archers,
+          s.terrain,
+          s.targetWallHeight
+        );
         if (hit.kind === 'archer') {
           const targetArcher = s.archers[hit.target - 1];
           const shooterArcher = s.archers[a.shooter - 1];
@@ -694,6 +806,24 @@ export function GameView({
           } else {
             s.turnDelayTimer = 0.72;
           }
+          syncHud();
+        } else if (hit.kind === 'wall') {
+          cozyAudio.playWallBonk();
+          spawnCuteBurst(hit.x, hit.y, 'wall');
+          s.stuckArrows.push({
+            x: hit.x,
+            y: hit.y,
+            angle: a.angle,
+            featherColor: a.featherColor,
+            wobble: 1,
+            onWall: true,
+          });
+          if (s.stuckArrows.length > 10) s.stuckArrows.shift();
+
+          const wallTopY = getTerrainHeight(s.terrain, s.terrain.wallX) - s.targetWallHeight;
+          pushBanner(s.terrain.wallX, Math.min(hit.y - 14, wallTopY - 14), 'Bonk!', '#C48F56', 'Wall blocked!');
+          s.arrow = null;
+          s.turnDelayTimer = 0.58;
           syncHud();
         } else if (hit.kind === 'ground') {
           cozyAudio.playGrassThump();
@@ -747,8 +877,17 @@ export function GameView({
           bot.expression = 'aim';
           bot.aimPower = Math.min(0.68, (0.85 - s.botThinkTimer) * 0.9);
           if (s.botThinkTimer <= 0) {
-            const shot = computeBotShot(bot, s.archers[0], s.wind, s.terrain);
+            const shot = computeBotShot(bot, s.archers[0], s.wind, s.terrain, s.targetWallHeight);
             const shouldSpawnBalloon = !s.balloon.active && Math.random() < 0.34;
+            const { nextP1X, nextP2X } = rollNextArcherPositions(
+              s.archers[0].moveToX,
+              s.archers[1].moveToX,
+              s.terrain.wallX
+            );
+            const willAdvanceRound = s.startingTurn === 1;
+            const nextWallHeight = willAdvanceRound
+              ? rollNextWallHeight(s.terrain, nextP1X, nextP2X, s.targetWallHeight)
+              : undefined;
             executeShot(
               {
                 shotId: `bot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -757,10 +896,13 @@ export function GameView({
                 power: shot.power,
                 windAtShot: s.wind,
                 nextWind: rollNextWind(s.wind),
+                nextP1X,
+                nextP2X,
+                nextWallHeight,
                 spawnBalloon: shouldSpawnBalloon
                   ? {
-                      x: WORLD_WIDTH * 0.5 + (Math.random() - 0.5) * 160,
-                      y: 195 + Math.random() * 120,
+                      x: WORLD_WIDTH * 0.5 + (Math.random() - 0.5) * 180,
+                      y: 108 + Math.random() * 92,
                       kind: 'heart',
                     }
                   : null,
@@ -826,6 +968,7 @@ export function GameView({
           renderMeadowScene(ctx, {
             time: s.time,
             terrain: s.terrain,
+            wallHeight: s.wallHeight,
             wind: s.wind,
             activeTurn: s.activeTurn,
             canLocalControlTurn: canControlSlot(s.activeTurn),
@@ -873,6 +1016,17 @@ export function GameView({
     }
 
     const shouldSpawnBalloon = !s.balloon.active && s.round >= 2 && Math.random() < 0.36;
+    const { nextP1X, nextP2X } = rollNextArcherPositions(
+      s.archers[0].moveToX,
+      s.archers[1].moveToX,
+      s.terrain.wallX
+    );
+    const nextTurn: PlayerSlot = archer.slot === 1 ? 2 : 1;
+    const willAdvanceRound = nextTurn === s.startingTurn;
+    const nextWallHeight = willAdvanceRound
+      ? rollNextWallHeight(s.terrain, nextP1X, nextP2X, s.targetWallHeight)
+      : undefined;
+
     const payload: ShotPayload = {
       shotId: `p${archer.slot}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       shooter: archer.slot,
@@ -880,10 +1034,13 @@ export function GameView({
       power: archer.aimPower,
       windAtShot: s.wind,
       nextWind: rollNextWind(s.wind),
+      nextP1X,
+      nextP2X,
+      nextWallHeight,
       spawnBalloon: shouldSpawnBalloon
         ? {
             x: WORLD_WIDTH * 0.5 + (Math.random() - 0.5) * 180,
-            y: 190 + Math.random() * 125,
+            y: 108 + Math.random() * 92,
             kind: 'heart',
           }
         : null,

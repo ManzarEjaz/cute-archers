@@ -8,6 +8,7 @@ import {
   Particle,
   StuckArrow,
   TerrainData,
+  WALL_WIDTH,
   WindPetal,
   WORLD_HEIGHT,
   WORLD_WIDTH,
@@ -16,6 +17,7 @@ import {
 export interface RenderSceneState {
   time: number;
   terrain: TerrainData;
+  wallHeight: number;
   wind: number;
   activeTurn: 1 | 2;
   canLocalControlTurn: boolean;
@@ -247,13 +249,106 @@ function drawTerrain(ctx: CanvasRenderingContext2D, terrain: TerrainData, time: 
 }
 
 /**
- * Center Meadow Wind Pennant & Pinwheel — gives players an instant tactile read
- * of wind direction and strength directly inside the scene!
+ * Cozy storybook garden stone & ivy wall in the center that blocks direct shots
+ * and changes height every round.
  */
-function drawWindPennant(ctx: CanvasRenderingContext2D, terrain: TerrainData, time: number, wind: number) {
+function drawCenterWall(ctx: CanvasRenderingContext2D, terrain: TerrainData, wallHeight: number, time: number) {
+  if (wallHeight <= 0) return;
+  const wx = terrain.wallX;
+  const groundY = getTerrainHeight(terrain, wx);
+  const topY = groundY - wallHeight;
+  const halfW = WALL_WIDTH * 0.5;
+  const bodyHeight = wallHeight + 18; // tucks cleanly under foreground grass
+
+  ctx.save();
+
+  // Main sandstone garden pillar clipped for brick seams & moss details
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(wx - halfW, topY + 6, WALL_WIDTH, bodyHeight - 6, 4);
+  const wallGrad = ctx.createLinearGradient(wx - halfW, topY, wx + halfW, topY);
+  wallGrad.addColorStop(0, '#F6EAD7');
+  wallGrad.addColorStop(0.55, '#E9D6BB');
+  wallGrad.addColorStop(1, '#D5BC9B');
+  ctx.fillStyle = wallGrad;
+  ctx.fill();
+  ctx.clip();
+
+  // Horizontal & staggered stone brick courses
+  ctx.strokeStyle = 'rgba(74, 56, 50, 0.22)';
+  ctx.lineWidth = 1.6;
+  const rowH = 22;
+  let rowIdx = 0;
+  for (let by = topY + 18; by < groundY + 12; by += rowH) {
+    ctx.beginPath();
+    ctx.moveTo(wx - halfW, by);
+    ctx.lineTo(wx + halfW, by);
+    ctx.stroke();
+
+    const seamX = rowIdx % 2 === 0 ? wx - 4 : wx + 6;
+    ctx.beginPath();
+    ctx.moveTo(seamX, by - rowH);
+    ctx.lineTo(seamX, by);
+    ctx.stroke();
+    rowIdx += 1;
+  }
+
+  // Cute creeping sage-green ivy leaves along the pillar
+  ctx.fillStyle = '#73C286';
+  for (let ly = topY + 26; ly < groundY - 12; ly += 36) {
+    const side = ((Math.round(ly / 36) % 2) === 0 ? -1 : 1);
+    const sway = Math.sin(time * 2.2 + ly * 0.1) * 1.2;
+    ctx.beginPath();
+    ctx.ellipse(wx + side * (halfW - 3) + sway, ly, 7, 4.2, side * 0.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Crisp storybook outline around main wall shaft
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.roundRect(wx - halfW, topY + 6, WALL_WIDTH, bodyHeight - 6, 4);
+  ctx.stroke();
+
+  // Cozy overhanging stone parapet cap on top
+  const capW = WALL_WIDTH + 10;
+  const capH = 13;
+  const capGrad = ctx.createLinearGradient(0, topY, 0, topY + capH);
+  capGrad.addColorStop(0, '#FFF5E4');
+  capGrad.addColorStop(1, '#E0C7A5');
+  ctx.fillStyle = capGrad;
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.roundRect(wx - capW / 2, topY, capW, capH, 5);
+  ctx.fill();
+  ctx.stroke();
+
+  // Tiny moss tuft & flower accent on wall cap
+  ctx.fillStyle = '#78CA8D';
+  ctx.beginPath();
+  ctx.arc(wx - halfW + 2, topY + 1, 4.5, Math.PI, 0);
+  ctx.arc(wx - halfW + 8, topY + 1, 3.4, Math.PI, 0);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Center Meadow Wind Pennant & Pinwheel — perched atop the center wall so players
+ * can read both wall height and wind strength in a single glance!
+ */
+function drawWindPennant(
+  ctx: CanvasRenderingContext2D,
+  terrain: TerrainData,
+  wallHeight: number,
+  time: number,
+  wind: number
+) {
   const px = terrain.poleX;
-  const py = getTerrainHeight(terrain, px);
-  const poleH = 68;
+  const py = getTerrainHeight(terrain, px) - wallHeight;
+  const poleH = 54;
 
   ctx.save();
   ctx.translate(px, py);
@@ -1093,8 +1188,21 @@ function drawBanners(ctx: CanvasRenderingContext2D, banners: FloatingBanner[]) {
 }
 
 export function renderMeadowScene(ctx: CanvasRenderingContext2D, scene: RenderSceneState): void {
-  const { time, terrain, wind, archers, arrow, stuckArrows, balloon, particles, banners, petals, activeTurn, winner } =
-    scene;
+  const {
+    time,
+    terrain,
+    wallHeight,
+    wind,
+    archers,
+    arrow,
+    stuckArrows,
+    balloon,
+    particles,
+    banners,
+    petals,
+    activeTurn,
+    winner,
+  } = scene;
 
   // 1. Cozy morning storybook sky
   const skyGrad = ctx.createLinearGradient(0, 0, 0, WORLD_HEIGHT);
@@ -1126,13 +1234,16 @@ export function renderMeadowScene(ctx: CanvasRenderingContext2D, scene: RenderSc
   // 4. Wind petals & breezy air wisps
   drawWindPetalsAndStreaks(ctx, petals, wind, time);
 
-  // 5. Center meadow breeze pennant
-  drawWindPennant(ctx, terrain, time, wind);
+  // 5. Center meadow breeze pennant perched atop the center garden wall
+  drawWindPennant(ctx, terrain, wallHeight, time, wind);
 
-  // 6. Floating bonus balloon
+  // 6. Center height-changing stone & ivy wall (blocks direct flat shots)
+  drawCenterWall(ctx, terrain, wallHeight, time);
+
+  // 7. Floating bonus balloon
   drawFloatingBalloon(ctx, balloon, time, wind);
 
-  // 7. Foreground grassy meadow hills & wildflowers
+  // 8. Foreground grassy meadow hills & wildflowers (covers wall base cleanly)
   drawTerrain(ctx, terrain, time, wind);
 
   // 8. Stuck arrows wobbling gently in the grass

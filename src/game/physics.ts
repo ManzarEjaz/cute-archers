@@ -6,6 +6,7 @@ import {
   MAX_SHOT_SPEED,
   MIN_SHOT_SPEED,
   TerrainData,
+  WALL_WIDTH,
   WIND_ACCEL_SCALE,
   WORLD_HEIGHT,
   WORLD_WIDTH,
@@ -70,14 +71,32 @@ export function generateTerrain(seed: number): TerrainData {
 
   flattenPad(p1X, 52);
   flattenPad(p2X, 52);
-  flattenPad(poleX, 34);
+  flattenPad(poleX, 44);
+
+  // Compute deterministic initial center wall height blocking direct flat shots
+  const sampleAt = (x: number) => {
+    const clamped = Math.max(0, Math.min(WORLD_WIDTH, x));
+    const exactIdx = clamped / step;
+    const i0 = Math.floor(exactIdx);
+    const i1 = Math.min(rawHeights.length - 1, i0 + 1);
+    const frac = exactIdx - i0;
+    return rawHeights[i0] * (1 - frac) + rawHeights[i1] * frac;
+  };
+  const wallX = poleX;
+  const p1BowY = sampleAt(p1X) - 34;
+  const p2BowY = sampleAt(p2X) - 34;
+  const wallGroundY = sampleAt(wallX);
+  const losY = p1BowY + ((wallX - p1X) / Math.max(1, p2X - p1X)) * (p2BowY - p1BowY);
+  const minH = Math.max(105, Math.round(wallGroundY - (losY - 48)));
+  const maxH = Math.max(minH + 30, Math.min(250, Math.round(wallGroundY - 175)));
+  const initialWallHeight = Math.round(minH + rand() * (maxH - minH));
 
   // Decorate meadow with cute wildflowers, clovers, and tiny mushrooms
   const flowerColors = ['#FFFFFF', '#FFD1DC', '#FFE680', '#C9E4FF', '#F8BBD0'];
   const flowers: TerrainData['flowers'] = [];
   for (let i = 0; i < 34; i++) {
     const fx = 36 + rand() * (WORLD_WIDTH - 72);
-    if (Math.abs(fx - p1X) < 34 || Math.abs(fx - p2X) < 34 || Math.abs(fx - poleX) < 22) continue;
+    if (Math.abs(fx - p1X) < 34 || Math.abs(fx - p2X) < 34 || Math.abs(fx - poleX) < 32) continue;
     const idx = Math.min(count - 1, Math.max(0, Math.round(fx / step)));
     const fy = rawHeights[idx];
     const roll = rand();
@@ -98,6 +117,8 @@ export function generateTerrain(seed: number): TerrainData {
     p1X,
     p2X,
     poleX,
+    wallX,
+    initialWallHeight,
     flowers,
   };
 }
@@ -123,6 +144,64 @@ export function rollNextWind(previousWind?: number): number {
     w = w >= 0 ? 1.6 : -1.6;
   }
   return Math.round(w * 10) / 10;
+}
+
+export function computeWallHeightBounds(
+  terrain: TerrainData,
+  p1X: number,
+  p2X: number
+): { min: number; max: number } {
+  const p1BowY = getTerrainHeight(terrain, p1X) - 34;
+  const p2BowY = getTerrainHeight(terrain, p2X) - 34;
+  const wallGroundY = getTerrainHeight(terrain, terrain.wallX);
+  const tWall = (terrain.wallX - p1X) / Math.max(1, p2X - p1X);
+  const losY = p1BowY + tWall * (p2BowY - p1BowY);
+  const min = Math.max(105, Math.round(wallGroundY - (losY - 48)));
+  const max = Math.max(min + 30, Math.min(250, Math.round(wallGroundY - 175)));
+  return { min, max };
+}
+
+export function rollNextWallHeight(
+  terrain: TerrainData,
+  p1X: number,
+  p2X: number,
+  previousHeight?: number
+): number {
+  const { min, max } = computeWallHeightBounds(terrain, p1X, p2X);
+  const span = Math.max(20, max - min);
+  let h = Math.round(min + Math.random() * span);
+  if (previousHeight !== undefined && span >= 50) {
+    for (let i = 0; i < 6 && Math.abs(h - previousHeight) < 34; i++) {
+      h = Math.round(min + Math.random() * span);
+    }
+  }
+  return h;
+}
+
+function shiftSingleArcherX(curX: number, minX: number, maxX: number): number {
+  const step = 42 + Math.random() * 58; // 42..100px tactical hop
+  let dir = Math.random() < 0.5 ? -1 : 1;
+  let candidate = curX + dir * step;
+  if (candidate < minX || candidate > maxX) {
+    dir = -dir;
+    candidate = curX + dir * step;
+  }
+  return Math.round(Math.max(minX, Math.min(maxX, candidate)));
+}
+
+export function rollNextArcherPositions(
+  p1X: number,
+  p2X: number,
+  wallX: number
+): { nextP1X: number; nextP2X: number } {
+  const p1Min = 72;
+  const p1Max = Math.min(395, wallX - 235);
+  const p2Min = Math.max(885, wallX + 235);
+  const p2Max = WORLD_WIDTH - 72;
+  return {
+    nextP1X: shiftSingleArcherX(p1X, p1Min, p1Max),
+    nextP2X: shiftSingleArcherX(p2X, p2Min, p2Max),
+  };
 }
 
 export function getBowOrigin(archer: ArcherState): { x: number; y: number } {
@@ -179,6 +258,7 @@ export type HitZone = 'head' | 'body' | 'feet';
 
 export type HitResult =
   | { kind: 'none' }
+  | { kind: 'wall'; x: number; y: number }
   | { kind: 'ground'; x: number; y: number; nearMissTarget: 1 | 2 | null }
   | { kind: 'out' }
   | { kind: 'archer'; target: 1 | 2; headshot: boolean; zone: HitZone; x: number; y: number };
@@ -189,7 +269,8 @@ export function checkArrowCollision(
   shooter: 1 | 2,
   flightFrames: number,
   archers: [ArcherState, ArcherState],
-  terrain: TerrainData
+  terrain: TerrainData,
+  wallHeight = 0
 ): HitResult {
   // Out of bounds
   if (x < -80 || x > WORLD_WIDTH + 80 || y > WORLD_HEIGHT + 80) {
@@ -225,6 +306,21 @@ export function checkArrowCollision(
     const dyB = y - bodyY;
     if (dxB * dxB + dyB * dyB <= 19 * 19) {
       return { kind: 'archer', target: archer.slot, headshot: false, zone: 'body', x, y };
+    }
+  }
+
+  // Center Garden Wall collision (blocks flat/direct shots)
+  if (wallHeight > 0) {
+    const wallGroundY = getTerrainHeight(terrain, terrain.wallX);
+    const wallTopY = wallGroundY - wallHeight;
+    const halfW = WALL_WIDTH * 0.5;
+    if (
+      x >= terrain.wallX - halfW &&
+      x <= terrain.wallX + halfW &&
+      y >= wallTopY &&
+      y <= wallGroundY + 14
+    ) {
+      return { kind: 'wall', x, y };
     }
   }
 
@@ -284,6 +380,7 @@ function simulateBotCandidate(
   wind: number,
   archers: [ArcherState, ArcherState],
   terrain: TerrainData,
+  wallHeight: number,
   focusX: number,
   focusY: number
 ): { hit: HitResult; closestDist: number } {
@@ -294,7 +391,7 @@ function simulateBotCandidate(
   let vy = Math.sin(angle) * speed;
   let closestDist = Infinity;
 
-  for (let frame = 1; frame <= 320; frame++) {
+  for (let frame = 1; frame <= 360; frame++) {
     vx += wind * WIND_ACCEL_SCALE * FIXED_DT;
     vy += GRAVITY * FIXED_DT;
     vx *= 0.9992;
@@ -305,7 +402,7 @@ function simulateBotCandidate(
     const d = Math.hypot(x - focusX, y - focusY);
     if (d < closestDist) closestDist = d;
 
-    const hit = checkArrowCollision(x, y, 2, frame, archers, terrain);
+    const hit = checkArrowCollision(x, y, 2, frame, archers, terrain, wallHeight);
     if (hit.kind !== 'none') {
       return { hit, closestDist };
     }
@@ -317,14 +414,14 @@ function simulateBotCandidate(
 /**
  * Weighted physics-verified Practice Bot solver:
  * Rolls Miss (50) / Feet (30) / Body (20) / Headshot (10), then solves against
- * live wind & terrain using the exact deterministic arrow physics so actual
- * outcomes faithfully match the target probabilities.
+ * live wind, terrain & center wall using the exact deterministic arrow physics.
  */
 export function computeBotShot(
   bot: ArcherState,
   target: ArcherState,
   wind: number,
-  terrain: TerrainData
+  terrain: TerrainData,
+  wallHeight = 0
 ): { angle: number; power: number } {
   const desired = rollBotOutcome();
   const origin = getBowOrigin(bot);
@@ -349,12 +446,12 @@ export function computeBotShot(
   };
 
   const candidates: Array<{ angle: number; power: number }> = [];
-  let bestFallback = { angle: (-132 * Math.PI) / 180, power: 0.72, dist: Infinity };
+  let bestFallback = { angle: (-126 * Math.PI) / 180, power: 0.78, dist: Infinity };
 
-  // Coarse sweep: left-upward firing angles (-160 deg .. -102 deg)
-  for (let deg = -160; deg <= -102; deg += 1.5) {
+  // Wide high-arc sweep (-164 deg .. -94 deg) so bot clears tall center walls
+  for (let deg = -164; deg <= -94; deg += 1.5) {
     const angle = (deg * Math.PI) / 180;
-    for (let power = 0.28; power <= 0.99; power += 0.025) {
+    for (let power = 0.24; power <= 1.0; power += 0.025) {
       const { hit, closestDist } = simulateBotCandidate(
         origin.x,
         origin.y,
@@ -363,6 +460,7 @@ export function computeBotShot(
         wind,
         archers,
         terrain,
+        wallHeight,
         target.x,
         focusY
       );
@@ -372,7 +470,7 @@ export function computeBotShot(
       }
 
       if (desired !== 'miss') {
-        if (closestDist < bestFallback.dist) {
+        if (hit.kind !== 'wall' && closestDist < bestFallback.dist) {
           bestFallback = { angle, power, dist: closestDist };
         }
       } else if (hit.kind === 'ground') {
@@ -399,12 +497,13 @@ export function computeBotShot(
           wind,
           archers,
           terrain,
+          wallHeight,
           target.x,
           focusY
         );
         if (matchesDesired(hit)) {
           candidates.push({ angle, power });
-        } else if (desired !== 'miss' && closestDist < bestFallback.dist) {
+        } else if (desired !== 'miss' && hit.kind !== 'wall' && closestDist < bestFallback.dist) {
           bestFallback = { angle, power, dist: closestDist };
         }
       }

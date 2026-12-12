@@ -1809,43 +1809,50 @@ export function ChaseGameView({
 
       {/* Main Responsive Maze Canvas (in Phone Landscape: Console Side Controls flanking a FULL-HEIGHT Maze!) */}
       <main className="flex-1 min-h-0 w-full max-w-[1100px] phone-land:max-w-none mx-auto px-3 sm:px-5 phone-land:px-2 phone-land:pb-1 flex items-center justify-center phone-land:gap-2 relative">
-        {/* Phone Landscape LEFT Thumb D-Pad */}
+        {/* Phone Landscape LEFT Thumb Console D-Pad (+ cross layout) */}
         <div className="hidden phone-land:flex flex-col items-center justify-center shrink-0">
-          <div className="grid grid-cols-3 gap-1 w-[114px]">
+          <div className="grid grid-cols-3 grid-rows-3 gap-0.5 w-[116px] p-1 rounded-2xl bg-[#E3ECE5]/75 border border-[#CFE0D4]">
             <div />
             <button
               type="button"
               aria-label="Move up"
               onPointerDown={() => setLocalDirection(mySlot, 'up')}
-              className="h-9 rounded-lg bg-[#FFFDFA] border border-[#DDD3C7] active:bg-[#EAF5EE] flex items-center justify-center text-[#3A2E2A] shadow-sm cursor-pointer"
+              className="h-9 rounded-t-xl rounded-b-sm bg-[#FFFDFA] border border-[#DDD3C7] active:bg-[#DDF2E5] active:scale-95 flex items-center justify-center text-[#3A2E2A] shadow-sm cursor-pointer transition-transform"
             >
               <ChevronUp className="w-5 h-5" />
             </button>
             <div />
+
             <button
               type="button"
               aria-label="Move left"
               onPointerDown={() => setLocalDirection(mySlot, 'left')}
-              className="h-9 rounded-lg bg-[#FFFDFA] border border-[#DDD3C7] active:bg-[#EAF5EE] flex items-center justify-center text-[#3A2E2A] shadow-sm cursor-pointer"
+              className="h-9 rounded-l-xl rounded-r-sm bg-[#FFFDFA] border border-[#DDD3C7] active:bg-[#DDF2E5] active:scale-95 flex items-center justify-center text-[#3A2E2A] shadow-sm cursor-pointer transition-transform"
             >
               <ChevronLeft className="w-5 h-5" />
             </button>
-            <button
-              type="button"
-              aria-label="Move down"
-              onPointerDown={() => setLocalDirection(mySlot, 'down')}
-              className="h-9 rounded-lg bg-[#FFFDFA] border border-[#DDD3C7] active:bg-[#EAF5EE] flex items-center justify-center text-[#3A2E2A] shadow-sm cursor-pointer"
-            >
-              <ChevronDown className="w-5 h-5" />
-            </button>
+            <div className="h-9 rounded-sm bg-[#F4EFE8] border border-[#E2DAD0] flex items-center justify-center">
+              <div className="w-3 h-3 rounded-full bg-[#DDD3C7] shadow-inner" />
+            </div>
             <button
               type="button"
               aria-label="Move right"
               onPointerDown={() => setLocalDirection(mySlot, 'right')}
-              className="h-9 rounded-lg bg-[#FFFDFA] border border-[#DDD3C7] active:bg-[#EAF5EE] flex items-center justify-center text-[#3A2E2A] shadow-sm cursor-pointer"
+              className="h-9 rounded-r-xl rounded-l-sm bg-[#FFFDFA] border border-[#DDD3C7] active:bg-[#DDF2E5] active:scale-95 flex items-center justify-center text-[#3A2E2A] shadow-sm cursor-pointer transition-transform"
             >
               <ChevronRight className="w-5 h-5" />
             </button>
+
+            <div />
+            <button
+              type="button"
+              aria-label="Move down"
+              onPointerDown={() => setLocalDirection(mySlot, 'down')}
+              className="h-9 rounded-b-xl rounded-t-sm bg-[#FFFDFA] border border-[#DDD3C7] active:bg-[#DDF2E5] active:scale-95 flex items-center justify-center text-[#3A2E2A] shadow-sm cursor-pointer transition-transform"
+            >
+              <ChevronDown className="w-5 h-5" />
+            </button>
+            <div />
           </div>
         </div>
 
@@ -1973,41 +1980,48 @@ export function ChaseGameView({
       {/* Bottom Responsive Controls: Portrait & Desktop (hidden in phone landscape where controls move to left/right sides!) */}
       <footer className="w-full max-w-[1100px] mx-auto px-3 sm:px-5 py-2.5 flex items-center justify-between gap-3 shrink-0 phone-land:hidden">
         <div className="flex items-center gap-1.5 sm:gap-2">
-          <div className="grid grid-cols-3 gap-1 w-[132px]">
+          <div className="grid grid-cols-3 grid-rows-3 gap-0.5 w-[124px] p-1 rounded-2xl bg-[#E3ECE5]/75 border border-[#CFE0D4]">
             <div />
             <button
               type="button"
               aria-label="Move up"
               onPointerDown={() => setLocalDirection(mySlot, 'up')}
-              className="h-10 rounded-lg bg-[#FFFDFA] border border-[#DDD3C7] active:bg-[#EAF5EE] flex items-center justify-center text-[#3A2E2A] cursor-pointer"
+              className="h-9 rounded-t-xl rounded-b-sm bg-[#FFFDFA] border border-[#DDD3C7] active:bg-[#DDF2E5] active:scale-95 flex items-center justify-center text-[#3A2E2A] shadow-sm cursor-pointer transition-transform"
             >
               <ChevronUp className="w-5 h-5" />
             </button>
             <div />
+
             <button
               type="button"
               aria-label="Move left"
               onPointerDown={() => setLocalDirection(mySlot, 'left')}
-              className="h-10 rounded-lg bg-[#FFFDFA] border border-[#DDD3C7] active:bg-[#EAF5EE] flex items-center justify-center text-[#3A2E2A] cursor-pointer"
+              className="h-9 rounded-l-xl rounded-r-sm bg-[#FFFDFA] border border-[#DDD3C7] active:bg-[#DDF2E5] active:scale-95 flex items-center justify-center text-[#3A2E2A] shadow-sm cursor-pointer transition-transform"
             >
               <ChevronLeft className="w-5 h-5" />
             </button>
-            <button
-              type="button"
-              aria-label="Move down"
-              onPointerDown={() => setLocalDirection(mySlot, 'down')}
-              className="h-10 rounded-lg bg-[#FFFDFA] border border-[#DDD3C7] active:bg-[#EAF5EE] flex items-center justify-center text-[#3A2E2A] cursor-pointer"
-            >
-              <ChevronDown className="w-5 h-5" />
-            </button>
+            <div className="h-9 rounded-sm bg-[#F4EFE8] border border-[#E2DAD0] flex items-center justify-center">
+              <div className="w-3 h-3 rounded-full bg-[#DDD3C7] shadow-inner" />
+            </div>
             <button
               type="button"
               aria-label="Move right"
               onPointerDown={() => setLocalDirection(mySlot, 'right')}
-              className="h-10 rounded-lg bg-[#FFFDFA] border border-[#DDD3C7] active:bg-[#EAF5EE] flex items-center justify-center text-[#3A2E2A] cursor-pointer"
+              className="h-9 rounded-r-xl rounded-l-sm bg-[#FFFDFA] border border-[#DDD3C7] active:bg-[#DDF2E5] active:scale-95 flex items-center justify-center text-[#3A2E2A] shadow-sm cursor-pointer transition-transform"
             >
               <ChevronRight className="w-5 h-5" />
             </button>
+
+            <div />
+            <button
+              type="button"
+              aria-label="Move down"
+              onPointerDown={() => setLocalDirection(mySlot, 'down')}
+              className="h-9 rounded-b-xl rounded-t-sm bg-[#FFFDFA] border border-[#DDD3C7] active:bg-[#DDF2E5] active:scale-95 flex items-center justify-center text-[#3A2E2A] shadow-sm cursor-pointer transition-transform"
+            >
+              <ChevronDown className="w-5 h-5" />
+            </button>
+            <div />
           </div>
 
           <div className="hidden md:block text-xs text-[#6B5B53] pl-2 leading-snug">
